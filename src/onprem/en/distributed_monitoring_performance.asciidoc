@@ -1,0 +1,299 @@
+// -*- coding: utf-8 -*-
+// IGNORE 
+// NONASCII 
+include::global_attr.adoc[]
+= Performance im verteilten Monitoring optimieren
+:title: Optimizing performance in distributed monitoring
+:description: Network latency or packet loss may require adjustments to the connection settings in distributed monitoring.
+
+////
+{related-start}
+xref:distributed_monitoring_basics#[Verteiltes Monitoring]
+xref:livestatus#[Statusdaten abrufen via Livestatus]
+xref:cmc#[Der {CMK} Micro Core]
+xref:omd_basics#[Instanzen (Sites) mit omd verwalten]
+xref:core_tuning#[Tuning des Monitoring-Kerns]
+xref:host_checks#[Host-Checks]
+{related-end}
+////
+
+// MFS: Will be removed after translation
+
+[TIP]
+====
+This article is currently in translation.
+If you want to read it now, head over to link:../de/distributed_monitoring_setup.html[the German version of this article] and run it through your favorite machine translation tool.
+====
+
+// MFS: Full translation needed:
+////
+[#intro]
+== Einleitung
+
+Ein wesentliches Paradigma des Monitorings über Livestatus ist, dass nur Daten von den Remote-Instanzen angefordert werden, die zur Anzeige in der Zentralinstanz benötigt werden.
+Es ist sogar möglich, ein verteiltes Monitoring einzurichten, bei dem eine Zentralinstanz gar keine Daten selbst auswertet, sondern nur Statusdaten anderer Instanzen anzeigt.
+Die übertragenen Datenmengen sind dabei deutlich kleiner, als sie für die Übertragung von Agentendaten wären.
+Daraus folgen recht moderate Anforderungen an die benötigte Bandbreite.
+
+Allerdings werden die Daten genau dann angefordert, wenn gerade jemand sie im Monitoring ansehen möchte.
+Führt eine Tabellenansicht oder ein Dashboard die Daten von mehreren Remote-Instanzen zusammen, kann die Anzeige erst erfolgen, wenn die letzte geantwortet hat.
+Daher können Netzwerklatenzen oder Paketverluste einen entscheidenden Einfluss auf das Nutzungserlebnis haben.
+
+[discrete]
+[#why]
+=== Warum lesen Sie diesen Artikel?
+
+* Sie verwenden eine der kommerziellen Editionen und Ihnen hat _irgendjemand irgendwann_ gesagt, dass Sie bei der Verwendung von Livestatus _über das Internet_ immer Tuning-Maßnahmen anwenden müssen.
+Das ist -- zumindest, wenn Sie den als Standard aktiven Livestatus-Proxy einsetzen -- bei kleinen und mittleren Umgebungen selten der Fall.
+Höchstwahrscheinlich werden Sie kein Tuning benötigen.
+Lesen Sie in diesem Fall gerne weiter, wenn Sie mehr über die Konzepte erfahren wollen.
+* Sie nutzen eine der kommerziellen Editionen in einer mittlerweile sehr großen Umgebung, wo immer wieder die GUI für einige Sekunden hängt.
+In diesem Fall erfahren Sie in diesem Artikel, wie Sie Timeouts und die Zahl zulässiger Verbindungen passend einstellen.
+* Sie arbeiten mit {RE} in einer über größere Entfernungen verteilten Umgebung (aus netzwerktopologischer Sicht).
+Dann ist es oft sinnvoll, proaktiv xref:status_hosts[Maßnahmen zu treffen], damit schon bei der _ersten_ Nicht-Erreichbarkeit einer Remote-Instanz das verteilte Monitoring gut nutzbar bleibt.
+
+
+[#livestatusproxy]
+== Der Livestatus-Proxy
+
+{cee-only}
+Die kommerziellen Editionen verfügen mit dem _Livestatus-Proxy_ über einen ausgeklügelten Mechanismus, um langsame oder tote Verbindungen zu erkennen und diese adäquat zu behandeln.
+Außerdem optimiert er die Performance vor allem bei Verbindungen mit hohen Roundtrip-Zeiten.
+Eigenschaften des Livestatus-Proxys sind:
+
+* Nicht antwortende Instanzen werden sehr schnell erkannt.
+* Anfragen, die statische Daten liefern, können lokal zwischengespeichert werden. 
+* Durch die Nutzung persistenter TCP-Verbindungen sind weniger Roundtrips notwendig. Daraus resultieren viel schnellere Antworten von weit entfernten Instanzen (z. B. USA ⇄ China).
+* Eine präzisere Kontrolle der maximal nötigen Livestatus-Verbindungen ist möglich.
+* Zudem ermöglicht der Livestatus-Proxy die Nutzung der xref:inventory#[HW-/SW-Inventur] in verteilten Umgebungen.
+
+
+[#configure_liveproxyd]
+=== Einrichtung
+
+In den kommerziellen Editionen ist der Livestatus-Proxy xref:cmk_processes#[standardmäßig aktiviert], und er wird auch als Standard-Verbindungsmethode verwendet.
+Allerdings kann es erforderlich sein, die Standardeinstellungen auf Netzwerkeigenschaften und schlicht die Größe Ihrer Umgebung anzupassen.
+
+
+[#liveproxyd_global_settings]
+==== Via globaler Einstellung
+
+Prinzipiell empfehlen wir, zunächst Einstellungen zu finden, die für die Mehrheit der Verbindungen zu Remote-Instanzen gültig sind.
+Diese hinterlegen Sie in den globalen Einstellungen der Zentralinstanz.
+Für Verbindungen zu Remote-Instanzen, die abweichende Einstellungen benötigen, können Sie diese Einstellungen anschließend einzeln xref:#per_connection[überschreiben].
+
+Die Instanzliste erreichen Sie unter [.guihint]#Setup > General > Distributed Monitoring#.
+Klicken Sie dort auf das Zahnradsymbol Ihrer Zentralinstanz, um in die instanzspezifischen Einstellungen der Zentralinstanz zu gelangen.
+
+.Konfigurieren Sie den Livestatus-Proxy über die instanzspezifischen globalen Einstellungen.
+image::distributed_monitoring_livestatus_proxy_global_settings.png[]
+
+[#number_channels]
+===== Number of channels to keep open
+
+Alle Anfragen der GUI teilen sich den TCP-Verbindungspool.
+Die maximale Anzahl der Verbindungen begrenzt die Zahl der gleichzeitig in Bearbeitung befindlichen Anfragen.
+Dies beschränkt indirekt die Anzahl der gleichzeitigen Webbrowser-Sitzungen.
+In Situationen, in denen alle Kanäle belegt sind, kommt es nicht sofort zu einem Fehler.
+Die GUI wartet eine gewisse Zeit auf einen freien Kanal.
+Die Beantwortung der meisten Anfragen benötigt nämlich nur wenige Millisekunden.
+
+[TIP]
+====
+Die Beispiele zeigen Standardeinstellungen von 20 gleichzeitig erlaubten eingehenden Livestatus-Verbindungen auf der Remote-Instanz und fünf vom Livestatus-Proxy der Zentralinstanz zur Remote-Instanz offen gehaltenen Verbindungen.
+Diese Kombination ist ideal, wenn die Mehrheit der Logins, um Dashboards zu betrachten, auf der Remote-Instanz stattfindet.
+Findet die Mehrheit der Logins auf der Zentralinstanz statt, nähern Sie beide Werte stärker einander an.
+Wird hingegen auf der Zentralinstanz vor allem Konfiguration vorgenommen, können Sie die Zahl der Kanäle des Livestatus-Proxys weiter absenken.
+====
+
+[#regular_heartbeat]
+===== Regular heartbeat
+
+Der [.guihint]#Regular heartbeat# sorgt für eine ständige aktive Überwachung der Verbindungen direkt auf Protokollebene.
+Dabei sendet der Proxy regelmäßig eine einfache Livestatus-Anfrage, welche von der Remote-Instanz in der eingestellten Zeit (Standardeinstellung: 2 Sekunden) beantwortet sein muss.
+So werden auch Situationen erkannt, wo der Zielserver und der TCP-Port zwar erreichbar sind, aber der Monitoring-Kern nicht oder sehr langsam antwortet.
+
+[#regular_waiting]
+===== Timeout waiting for a free channel
+
+Falls die GUI länger als der Wert für [.guihint]#Timeout waiting for a free channel# auf so einen Kanal warten muss, wird die Anfrage abgebrochen und die gerade ins Monitoring guckende Person erhält eine Fehlermeldung.
+In so einem Fall sollten Sie die Anzahl der Verbindungen erhöhen.
+Beachten Sie dabei jedoch, dass auf der Gegenseite (der Remote-Instanz) genügend gleichzeitige eingehende Verbindungen erlaubt sein müssen.
+Als Standard sind 20 gleichzeitige eingehende Verbindungen eingestellt.
+Sie können diese Einstellung in den (instanzspezifischen) globalen Einstellungen unter [.guihint]#Monitoring core > Maximum concurrent Livestatus connections# anpassen.
+
+[#total_query_timeout]
+===== Total query timeout
+
+Mit dieser Einstellung definieren Sie den maximalen Timeout insgesamt.
+Nach Ablauf dieser Zeit gilt eine Anfrage endgültig als gescheitert.
+
+[#cooling_period]
+===== Cooling period
+
+Bleibt die Antwort auf eine _Heartbeat-Anfrage_ aus, so werden alle Verbindungen zur betreffenden Remote-Instanz als tot betrachtet und erst nach einer Cooldown-Zeit (Standardeinstellung: 4 Sekunden) wieder neu aufgebaut.
+Dies geschieht proaktiv -- also _ohne_, dass die Person an der Maus irgendwo klicken müsste.
+So werden Ausfälle schnell erkannt und bei einer Wiedergenesung die Verbindungen sofort wieder aufgebaut.
+Monitoring-Daten stehen dann im besten Fall schnell wieder zur Verfügung, ohne dass der zwischenzeitliche Ausfall überhaupt spürbar wird.
+
+[#enable_caching]
+===== Enable caching
+
+Das [.guihint]#Caching# sorgt dafür, dass statische Anfragen nur einmal von der Remote-Instanz beantwortet werden müssen und ab dem Zeitpunkt direkt lokal ohne Verzögerung beantwortet werden können.
+Ein Beispiel dafür ist die Liste der überwachten Hosts, welche von der Suche gebraucht wird.
+
+
+[#per_connection]
+==== Via Verbindungseinstellung
+
+Selbstverständlich können Sie die globale Einstellung auch für einzelne Livestatus-Verbindungen abändern.
+Das kann beispielsweise sinnvoll sein, um eine kleine Remote-Instanz, auf deren Livestatus-Informationen seltener zugegriffen wird, zu entlasten.
+Wählen Sie in den Verbindungseinstellungen für die gewünschte Remote-Instanz im Drop-down-Menü für [.guihint]#Parameters# den Wert [.guihint]#Use custom connection parameters#.
+Ihnen wird dann die Möglichkeit angeboten, jede der xref:liveproxyd_global_settings[global voreingestellten] Einstellungen individuell zu überschreiben.
+
+.In den Verbindungseinstellungen können Sie für die Verbindung zu einzelnen Remote-Instanzen abweichende Parameter definieren.
+image::distributed_monitoring_livestatus_individual_settings.png[]
+
+
+[#troubleshooting]
+=== Analyse der Livestatus-Proxy-Verbindungen
+
+Der Livestatus-Proxy führt eine eigene Log-Datei, die unter `~/var/log/liveproxyd.log` zu finden ist.
+Bei einer korrekt eingerichteten Remote-Instanz mit fünf Kanälen (Standard) sieht der Inhalt dieser Datei etwa so aus:
+
+.~/var/log/liveproxyd.log
+[{file}]
+----
+2026-09-24 15:58:30,624 [20] ----------------------------------------------------------
+2026-09-24 15:58:30,627 [20] [cmk.liveproxyd] Livestatus Proxy-Daemon ({current}) starting...
+2026-09-24 15:58:30,638 [20] [cmk.liveproxyd] Configured 1 sites
+2026-09-24 15:58:36,690 [20] [cmk.liveproxyd.(3236831).Manager] Reload initiated. Checking if configuration changed.
+2026-09-24 15:58:36,692 [20] [cmk.liveproxyd.(3236831).Manager] No configuration changes found, continuing.
+2026-09-24 16:00:16,989 [20] [cmk.liveproxyd.(3236831).Manager] Reload initiated. Checking if configuration changed.
+2026-09-24 16:00:16,993 [20] [cmk.liveproxyd.(3236831).Manager] Found configuration changes, triggering restart.
+2026-09-24 16:00:17,000 [20] [cmk.liveproxyd.(3236831).Manager] Restart initiated. Terminating site processes...
+2026-09-24 16:00:17,028 [20] [cmk.liveproxyd.(3236831).Manager] Restart master process
+----
+
+In die Datei `~/var/log/liveproxyd.state` schreibt der Livestatus-Proxy regelmäßig seinen Zustand:
+
+.~/var/log/liveproxyd.state
+[{file}]
+----
+Current state:
+[myremote1]
+  State:                   ready
+  State dump time:         2026-09-24 15:01:15 (0:00:00)
+  Last reset:              2026-09-24 14:58:49 (0:02:25)
+  Site's last reload:      2026-09-24 14:26:00 (0:35:15)
+  Last failed connect:     Never
+  Last failed error:       None
+  Cached responses:        1
+  Channels:
+       9 - ready             -  client: none - since: 2026-09-24 15:01:00 (0:00:14)
+      10 - ready             -  client: none - since: 2026-09-24 15:01:10 (0:00:04)
+      11 - ready             -  client: none - since: 2026-09-24 15:00:55 (0:00:19)
+      12 - ready             -  client: none - since: 2026-09-24 15:01:05 (0:00:09)
+      13 - ready             -  client: none - since: 2026-09-24 15:00:50 (0:00:24)
+  Clients:
+  Heartbeat:
+    heartbeats received: 29
+    next in 0.2s
+  Inventory:
+    State: not running
+    Last update: 2026-09-24 14:58:50 (0:02:25)
+----
+
+Und so sieht der Zustand aus, wenn eine Instanz gerade gestoppt ist:
+
+.~/var/log/liveproxyd.state
+[{file}]
+----
+----------------------------------------------
+Current state:
+[myremote1]
+  State:                   starting
+  State dump time:         2026-09-24 16:11:35 (0:00:00)
+  Last reset:              2026-09-24 16:11:29 (0:00:06)
+  Site's last reload:      2026-09-24 16:11:29 (0:00:06)
+  Last failed connect:     2026-09-24 16:11:33 (0:00:01)
+  Last failed error:       [Errno 111] Connection refused
+  Cached responses:        0
+  Channels:
+  Clients:
+  Heartbeat:
+    heartbeats received: 0
+    next in -1.0s
+  Inventory:
+    State: not running
+    Last update: 2026-09-24 16:00:45 (0:10:50)
+----
+
+Der Zustand ist hier `starting`.
+Der Proxy ist also gerade beim Versuch, Verbindungen aufzubauen.
+Kanäle gibt es noch keine.
+Während dieses Zustands werden Anfragen an die Instanz sofort mit einem Fehler beantwortet.
+
+
+[#status_hosts]
+== Status-Hosts
+
+Die Konfiguration von _Status-Hosts_ ist der bei {CRE} empfohlene Weg, problematische Verbindungen zuverlässig zu erkennen.
+Die Idee dahinter ist:
+Die Zentralinstanz überwacht selbst aktiv die Verbindung zu jeder einzelnen Remote-Instanz.
+Sie haben ja ein Monitoring-System zur Verfügung.
+Die GUI erkennt dann nicht erreichbare Instanzen, kann sie als {conndown} werten und zunächst nicht weiter versuchen, Daten von diesen Instanzen abzufragen.
+Timeouts werden so vermieden.
+
+So richten Sie einen Status-Host für eine Verbindung ein:
+
+. Nehmen Sie den Host, auf dem die Remote-Instanz läuft, auf der Zentralinstanz ins Monitoring auf.
+Dies muss kein vollwertiges Monitoring mit einem Agenten sein.
+Ein xref:host_checks#ping[Host-Check], beispielsweise [.guihint]#Ping (active check with ICMP echo request)#, genügt.
+. Tragen Sie diesen Host nun bei der Verbindung zur Remote-Instanz als Status-Host ein.
+
+.Der Zustand des eingetragenen Status-Hosts bestimmt, ob überhaupt versucht wird, die dort laufende Remote-Instanz abzufragen.
+image::distributed_monitoring_status_host.png[]
+
+Eine ausgefallene Verbindung zur Remote-Instanz kann jetzt nur noch für kurze Zeit zu einem Hängen der GUI führen -- nämlich so lange, bis das Monitoring das erkannt hat.
+
+Bei Verwendung von Status-Hosts werden weitere Verbindungszustände möglich.
+Diese xref:distributed_monitoring_reference#connection_state_status_host[erläutert der Referenzartikel fürs verteilte Monitoring].
+
+.[#status_host_fine_tuning]#Feintuning bei Status-Hosts#
+[%collapsible]
+====
+Bei der Verwendung eines Status-Hosts ist weitere Konfiguration oft sinnvoll.
+Angenommen, Sie haben einzelne Remote-Instanzen, die zwar häufig, dann aber nur für wenige Minuten oder sogar weniger als eine Minute ausfallen.
+
+In solchen Fällen führt das Standardintervall für Host-Checks von einer Minute dazu, dass Betrachtende Ihrer Zentralinstanz immer wieder mit Timeouts konfrontiert sind, ohne dass die Verwendung von Status-Hosts signifikante Linderung brächte.
+Hier können Sie mit verkürzten Intervallen für Host-Checks arbeiten.
+
+Da beim Host-Check [.guihint]#Ping (active check with ICMP echo request)# nur wenige Parameter angepasst werden können, lohnt es sich meist, einen separaten xref:active_checks#[aktiven Check] (`check_icmp` oder `check_ping`) zu konfigurieren.
+Stellen Sie diesen so ein, dass beispielsweise alle fünf Sekunden mit nur einem Paket und einem Timeout von ein oder zwei Sekunden der Zustand des Hosts ermittelt wird.
+Ändern Sie abschließend die Regel [.guihint]#Host check command# für den Status-Host auf [.guihint]#Use the status of the service# und weisen Sie den jetzt präzise konfigurierten aktiven Check zu.
+Damit erfassen Sie auch kurze Zeiten der Nicht-Erreichbarkeit.
+====
+
+
+[#persistent]
+== Persistente Verbindungen
+
+Mit der Checkbox [.guihint]#Use persistent connections# können Sie die GUI dazu veranlassen, einmal aufgebaute Livestatus-Verbindungen zu Remote-Instanzen permanent aufrechtzuerhalten und für weitere Anfragen wiederzuverwenden.
+Gerade bei Verbindungen mit einer längeren Paketlaufzeit (zum Beispiel interkontinentale) kann diese Einstellung die GUI deutlich reaktiver machen.
+
+[TIP]
+====
+Verwenden Sie persistente Verbindungen nur in Umgebungen mit hohen Latenzen und niedrigem Paketverlust.
+In anderen Szenarien wird unnötig viel Arbeitsspeicher gebunden.
+====
+
+Die GUI von {CMK} wird durch mehrere parallele Apache-Prozesse bereitgestellt.
+Bei Verwendung persistenter Verbindungen ist pro Apache-Prozess und damit pro aktiver Monitoring-Sitzung eine Livestatus-Verbindung notwendig.
+Gleichen Sie daher die maximale Zahl der Apache-Prozesse und die Zahl gleichzeitiger Livestatus-Verbindungen aneinander an.
+Oft bedeutet dies, die Zahl der Livestatus-Verbindungen anzuheben und die Zahl der Apache-Prozesse zu reduzieren.
+Beide Einstellungen können Sie in den [.guihint]#Global settings# vornehmen.
+Bei der Konfiguration der Apache-Prozesse hilft der xref:cmk_processes#apache[Handbuchartikel zu den Instanzdiensten].
+
+////
+// MFS: Full translation end
