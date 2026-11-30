@@ -1,0 +1,568 @@
+// -*- coding: utf-8 -*-
+// IGNORE Umwidmung Checkern
+// NONASCII 
+include::global_attr.adoc[]
+= Setting up distributed monitoring
+:title: Setting up distributed monitoring
+:description: Certain scenarios require setting up a distributed monitoring with multiple {CMK} sites. Read here how to set up and use such a distributed monitoring.
+
+////
+{related-start}
+xref:livestatus#[Statusdaten abrufen via Livestatus]
+xref:cmc#[Der {CMK} Micro Core]
+xref:omd_basics#[Instanzen (Sites) mit omd verwalten]
+{related-end}
+////
+
+// MFS: Will be removed after translation
+
+[TIP]
+====
+This article is currently in translation.
+If you want to read it now, head over to link:../de/distributed_monitoring_setup.html[the German version of this article] and run it through your favorite machine translation tool.
+====
+
+
+// MFS: Full translation needed:
+////
+[#intro]
+== Einleitung
+
+In diesem Artikel führen wir Sie Schritt für Schritt durch die komplette Einrichtung eines xref:distributed_monitoring_basics#[verteilten Monitorings] mit _zentralem Setup_.
+Die Einrichtung eines _verteilten Monitorings mit autonomem Setup_ auf den Remote-Instanzen beschreibt der Artikel xref:distributed_monitoring_watchonly#[Verteiltes Monitoring ohne zentrales Setup einrichten].
+
+Die Einrichtung eines verteilten Monitorings mit zentralem Setup geschieht in folgenden Schritten:
+
+. Sie xref:setting_up_central_site[richten die Zentralinstanz] zunächst ganz normal wie eine Einzelinstanz ein.
+. Dann xref:create_remote[richten Sie die Remote-Instanzen ein] und xref:start_livestatus[geben Livestatus per Netzwerk frei].
+. Auf der Zentralinstanz xref:connect_remote_sites[binden Sie anschließend die Remote-Instanzen] über [.guihint]#Setup > General > Distributed monitoring# ein.
+. Bei xref:distribute_objects[Hosts und Ordnern legen Sie fest], von welcher Instanz aus diese überwacht werden sollen.
+. Für xref:move_hosts[umgezogene Hosts] führen Sie die Service-Erkennung neu durch.
+
+Bei Verwendung des zentralen Setups raten wir dazu, _frisch eingerichtete_ Remote-Instanzen zu verwenden.
+Es werden sowieso alle Einstellungen überschrieben, und die Zentralinstanz kümmert sich um die Zuweisung der überwachten Hosts.
+
+
+[#setting_up_central_site]
+== Zentralinstanz vorbereiten
+
+Bei Einrichtung einer Zentralinstanz für ein verteiltes Monitoring mit zentralem Setup -- also Verteilung der Konfiguration -- empfehlen wir, mit einer frisch installierten Instanz zu starten.
+Der Grund:
+Globale Einstellungen der Zentralinstanz werden nach der Aktivierung der Verteilung der Konfiguration an die Remote-Instanzen verteilt.
+Sind hier Einstellungen vorhanden, die für eine einzeln betriebene Instanz sinnvoll waren, aber dies nicht mehr für eine Remote-Instanz sind, kann dies bei Verteilung der Konfiguration zu Problemen führen.
+
+.[#i_am_really_brave]#Ich bin aber mutig! Ich möchte eine einzeln bestehende Instanz zur Zentralinstanz machen. Worauf muss ich achten?#
+[%collapsible]
+====
+Wir haben Sie gewarnt!
+Wenn Sie dennoch eine schon länger betriebene Instanz zur Zentralinstanz umwidmen wollen, gehen Sie einmal durch die globalen Einstellungen ([.guihint]#Setup > General > Global settings#).
+Prüfen Sie jede Einstellung darauf, ob sie auf einer typischen Remote-Instanz sinnvoll sein wird.
+
+Besonderes Augenmerk sollten Sie auf die Einstellungen im Abschnitt [.guihint]#Site management# legen, vor allem die Livestatus betreffenden.
+Sind hier explizite Einstellungen gesetzt, werden diese an die Remote-Instanzen übertragen und blockieren dort möglicherweise das verteilte Monitoring.
+
+Wenn Sie Einstellungen finden, die nicht kompatibel mit Ihren Remote-Instanzen sein werden, setzen Sie diese auf einen Wert, der dort sinnvoll ist.
+Bei den Livestatus betreffenden Einstellungen gilt hier:
+Stellen Sie im Zweifel Livestatus über TCP an, aktivieren Sie TLS und setzen Sie den Livestatus-Port auf 6557.
+
+Alle globalen Einstellungen, die dann nicht mehr zu Ihrer Zentralinstanz passen, können Sie nach Einbindung der ersten Remote-Instanz in den xref:sitespecific[instanzspezifischen globalen Einstellungen] der Zentralinstanz wieder auf einen Wert setzen, der besser zur Zentralinstanz passt.
+====
+
+
+[#piggyback_global]
+=== Piggyback global aktivieren
+
+Aktivieren Sie auf der Zentralinstanz unter [.guihint]#Setup > General > Global settings# im Abschnitt [.guihint]#Site management# den Piggyback-Hub.
+Diese Einstellung stellt sicher, dass die korrekte xref:piggyback#distributed_piggyback[Verarbeitung von Piggyback-Daten] im gesamten verteilten Monitoring -- auf der Zentralinstanz und allen Remote-Instanzen -- aktiviert wird.
+Auch wenn Sie diesen Schritt einmal bei der Vorbereitung einer Remote-Instanz vergessen, wird der Piggyback-Hub dort dann nach der Verteilung der Konfiguration zu dieser Instanz gestartet.
+Nachdem Sie diese Einstellung vorgenommen haben, aktivieren Sie die ausstehenden Änderungen.
+
+.Den Piggyback-Hub können Sie komfortabel in den [.guihint]#Global settings# aktivieren.
+image::distributed_monitoring_site_management.png[alt="Die Option 'Enable piggyback-hub' in den globalen Einstellungen."]
+
+
+[#create_remote]
+== Remote-Instanzen vorbereiten
+
+Die Remote-Instanzen erzeugen Sie zunächst als neue Instanzen wie üblich mit `omd create`.
+Dies geschieht dann natürlich auf dem (entfernten) Server, der für die jeweilige Remote-Instanz vorgesehen ist.
+
+[TIP]
+====
+* Verwenden Sie für die Remote-Instanzen Namen, die in Ihrem verteilten Monitoring _eindeutig_ sind und die Identifizierung erleichtern.
+* Die {CMK}-Version (z. B. {current}) der Remote- und Zentralinstanz muss exakt dieselbe sein -- ein xref:update#updatedistributed[Mischbetrieb] wird nur für die leichtere Durchführung von Updates unterstützt.
+* Auch die verwendete {CMK}-Edition (z. B. {CE}) der Remote- und Zentralinstanz muss übereinstimmen, ein Mischbetrieb ist nicht möglich.
+* Da {CMK} mehrere Instanzen auf einem Server unterstützt, darf die Remote-Instanz auch auf demselben Server laufen.
+====
+
+Sie können auch mehrere Remote-Instanzen auf einmal vorbereiten oder neue Remote-Instanzen jederzeit nachträglich zu einem bestehenden verteilten Monitoring hinzufügen.
+
+
+[#create_site]
+=== Remote-Instanzen einrichten
+
+Die Einrichtung der Remote-Instanz unterscheidet sich nicht von der einer Einzelinstanz.
+So erstellen Sie zum Beispiel eine Remote-Instanz mit dem Namen `myremote1` und dem Passwort `t0p53cr3t` für den Instanzadministrator `cmkadmin`:
+
+[{shell}]
+----
+{c-root} omd create --admin-password t0p53cr3t myremote1
+Adding /opt/omd/sites/myremote1/tmp to /etc/fstab.
+Creating temporary filesystem /omd/sites/myremote1/tmp...[green]#OK#
+Updating core configuration...
+Generating configuration for core (type cmc)...
+Starting full compilation for all hosts
+ Creating global helper config...[green]#OK#
+ Creating cmc protobuf configuration...OK
+Executing post-create script "01_create-sample-config.py"...[green]#OK#
+Executing post-create script "02_cmk-compute-api-spec"...[green]#OK#
+Executing post-create script "03_message-broker-certs"...[green]#OK#
+Restarting Apache...[green]#OK#
+Created new site myremote1 with version {current}.pro.
+
+  The site can be started with pass:q[*omd start myremote1*].
+  The default web UI is available at pass:q[*http://myserver/myremote1/*]
+
+  The admin user for the web applications is *cmkadmin* with password: *t0p53cr3t*
+  For command line administration of the site, log in with *'omd su myremote1'*
+  After logging in, you can change the password for cmkadmin with *'cmk-passwd cmkadmin'*.
+----
+
+Merken Sie sich das Passwort für `cmkadmin`.
+Sie benötigen es mindestens einmal: um die Verbindung der Zentral- zur Remote-Instanz herzustellen.
+Sobald die Remote-Instanz der Zentralinstanz untergeordnet wurde, werden alle Benutzer durch die von der Zentralinstanz ausgetauscht.
+
+
+[#start_livestatus]
+=== Livestatus über TCP und Piggyback-Hub aktivieren
+
+[#livestatus_tcp]
+==== Livestatus über TCP aktivieren
+
+Die Livestatus-Schnittstelle stellt den Zugriff auf die Monitoring-Daten her.
+Sie muss per TCP im Netzwerk freigegeben werden.
+
+[TIP]
+====
+Livestatus verwendet zwar SSL, um Einblicke in übertragene Daten zu verhindern, bietet aber keinen Zugriffsschutz.
+Jeder Teilnehmer eines Netzwerks, der den Livestatus-Port einer Remote-Instanz erreichen kann, hat die Möglichkeit, Monitoring-Daten abzufragen.
+Eine grundsätzlich empfohlene Sicherheitsmaßnahme ist daher die Verwendung der Einstellung `LIVESTATUS_TCP_ONLY_FROM` zur Zugriffsbeschränkung auf bestimmte IP-Adressen.
+Noch sicherer ist die Einschränkung über entsprechende Firewall-Regeln und gegebenenfalls die Verwendung eines VPN.
+====
+
+Die Aktivierung der Netzwerkfreigabe von Livestatus nehmen Sie als Instanzbenutzer bei noch gestoppter Instanz per `omd config` vor:
+
+[{shell}]
+----
+{c-root} omd su myremote1
+{c-myremote1} omd config set LIVESTATUS_TCP on
+{c-myremote1} omd config set LIVESTATUS_TCP_TLS on
+----
+
+Um sich zu vergewissern, dass alle Einstellungen korrekt angewandt wurden, können Sie sich die für Livestatus relevanten Einstellungen anzeigen lassen.
+Notieren Sie den angezeigten Port, Livestatus verwendet als Standard 6557:
+
+[{shell}]
+----
+{c-myremote1} omd config show | grep LIVESTATUS
+LIVESTATUS_TCP: on
+LIVESTATUS_TCP_ONLY_FROM: 0.0.0.0
+LIVESTATUS_TCP_PORT: 6557
+LIVESTATUS_TCP_TLS: on
+----
+
+
+[#activate_piggyback]
+==== Piggyback-Hub aktivieren
+
+Da der Piggyback-Hub recht sparsam mit Systemressourcen umgeht, empfehlen wir die Aktivierung in jeder Instanz.
+Die Aktivierung können Sie direkt in der Shell-Sitzung vornehmen, in der Sie eben Livestatus über TCP aktiviert haben:
+
+[{shell}]
+----
+{c-myremote1} omd config set PIGGYBACK_HUB on
+----
+
+Um sich zu vergewissern, dass alle Einstellungen korrekt angewandt wurden, können Sie sich die für den Piggyback-Hub relevanten Einstellungen anzeigen lassen.
+Notieren Sie den angezeigten Port, der Piggyback-Hub verwendet als Standard 5672:
+
+[{shell}]
+----
+{c-myremote1} omd config show | grep 'PIGGYBACK_HUB\|RABBITMQ_PORT'
+PIGGYBACK_HUB: on
+RABBITMQ_PORT: 5672
+----
+
+[TIP]
+====
+Lassen Sie sich nicht verwirren: Der [.guihint]#Message broker port# ist hier als Variable `RABBITMQ_PORT` hinterlegt, weil RabbitMQ die von {CMK} konkret verwendete Message-Broker-Software ist.
+====
+
+
+==== Instanz starten
+
+Nach dem Speichern starten Sie die Instanz wie gewohnt mit `omd start`:
+
+[{shell}]
+----
+{c-myremote1} omd start
+Starting agent-receiver...OK
+Starting mkeventd...OK
+Starting liveproxyd...OK
+Starting mknotifyd...OK
+Starting rrdcached...OK
+Starting redis...OK
+Starting automation-helper...OK
+Starting ui-job-scheduler...OK
+Starting cmc...OK
+Starting apache...OK
+Starting dcd...OK
+Starting rabbitmq...OK
+Starting stunnel...OK
+Starting piggyback-hub...OK
+Starting xinetd...OK
+Starting crontab...OK
+----
+
+Die Remote-Instanz ist jetzt bereit.
+Kontrollieren Sie zur Sicherheit abschließend, ob alle Einstellungen erfolgreich angewendet wurden.
+
+==== Kontrolle der Ports
+
+Eine Kontrolle mit `ss` zeigt, dass die Ports 6557 und 5672 geöffnet sind.
+Der gezeigte `grep`-Befehl findet auch die beiden nächsthöheren Ports, für den Fall, dass Ihre Instanz sich den Server mit anderen Instanzen teilt.
+Die Bindung an Port 6557 geschieht mit einer Instanz des Internet Superservers `xinetd`, welcher direkt in der Instanz läuft.
+
+[{shell-raw}]
+----
+{c-myremote1} ss -tulpn | grep ':655[789]\|:567[234]'
+tcp   LISTEN 0      128                      *:5672             *:*    users:(("beam.smp",pid=32639,fd=40))     
+tcp   LISTEN 0      64                       *:6557             *:*    users:(("xinetd",pid=33374,fd=6))
+----
+
+Bleiben Sie an dieser Stelle noch in der als Instanzbenutzer geöffneten Shell.
+Sie benötigen diese später noch, um etwas nachzuschlagen.
+
+
+[#connect_remote_sites]
+== Remote-Instanzen in die Zentralinstanz einbinden
+
+Die Konfiguration des verteilten Monitorings wird ab jetzt ausschließlich auf der Zentralinstanz in der Übersicht des verteilten Monitorings via [.guihint]#Setup > General > Distributed monitoring# vorgenommen.
+Hier verwalten Sie die Verbindungen zu den einzelnen Instanzen.
+Dabei zählt die Zentralinstanz selbst auch als Instanz und ist bereits in der Liste eingetragen:
+
+.In der Übersicht der Verbindungen ist immer die lokale Instanz gelistet.
+image::distributed_monitoring_central_site.png[alt="Ansicht der Zentralinstanz in den Verbindungen."]
+
+
+[#connect_status]
+=== Livestatus-Zugriff aktivieren
+
+Legen Sie jetzt mit icon:icon_new[] [.guihint]#Add connection# die Verbindung zur ersten Remote-Instanz an.
+Im Abschnitt [.guihint]#Basic settings# tragen Sie als [.guihint]#Site ID# den Namen ein -- exakt so, wie Sie diesen bei `omd create` vergeben haben.
+Den Alias können Sie frei vergeben und auch später ändern.
+
+.Die [.guihint]#Site ID# muss dem Namen der Remote-Instanz exakt entsprechen
+image::distributed_monitoring_basic_settings.png[alt="Die Basiseinstellungen für die Remote-Instanz."]
+
+Bei den Einstellungen der [.guihint]#Status connection# legen Sie fest, wie die Zentralinstanz den Status der Remote-Instanzen per Livestatus abfragt.
+Wichtig ist der Livestatus-Port, der dem auf der Remote-Instanz ermittelten entsprechen muss.
+Das Beispiel im Screenshot zeigt eine Verbindung mit dem Livestatus-Proxy-Daemon (Standard bei den kommerziellen Editionen).
+Bei {RE} ist die direkte Verbindung Standard.
+Direktverbindungen sind für stabile Verbindungen mit kurzen Latenzen sehr gut geeignet (in einem LAN oder zwischen schnell angebundenen Standorten).
+Anpassungen für WAN-Verbindungen mit höheren Latenzen und Tuning des Livestatus-Proxy-Daemons erklärt ein xref:distributed_monitoring_performance#[weiterführender Artikel].
+
+
+.Im Regelfall müssen Sie hier nur [.guihint]#Host# und [.guihint]#URL Prefix# eintragen und den [.guihint]#Port# überprüfen.
+image::distributed_monitoring_status_connection.png[alt="Eingabe der Statusdaten."]
+
+Der Eintrag bei [.guihint]#URL Prefix# enthält die Basis-URL Ihrer Instanz: Protokoll, Host-Name und Instanzname.
+Wenn Sie grundsätzlich per [#https_inline]#HTTPS# auf {CMK} zugreifen, dann ersetzen Sie im Protokollteil `http` durch `https`.
+Eine Verbindung mit HTTPS ist empfehlenswert, setzt aber voraus, dass der Webserver der Remote-Instanz HTTPS unterstützt.
+Dies muss auf Linux-Ebene des Servers Ihrer Remote-Instanz xref:omd_https#[konfiguriert werden].
+Bei der {CMK} Appliance kann xref:appliance_usage#ssl[HTTPS über die Weboberfläche eingerichtet] werden.
+
+
+[#connect_setup]
+=== Zentrales Setup aktivieren
+
+Das Replizieren der Konfiguration ist für die Verwendung des xref:distributed_monitoring_basics#central_setup[zentralen Setups] wesentlich.
+Falls Sie _keine_ Verteilung der Konfiguration anstreben, lesen Sie den Artikel zur xref:distributed_monitoring_watchonly#[Einrichtung eines verteilten Monitorings ohne zentrales Setup].
+
+Aktivieren Sie die Replikation durch Auswahl von [.guihint]#Push configuration to this site#, wenn Sie die Remote-Instanz von der Zentralinstanz aus mitkonfigurieren möchten.
+In diesem Fall empfehlen wir die Einstellungen, die Sie in folgender Abbildung sehen.
+
+.Mit dem Drop-down-Eintrag [.guihint]#Push configuration to this site# aktivieren Sie die Verteilung der zentral verwalteten Konfiguration.
+image::distributed_monitoring_configuration_connection.png[alt="Eingabe der Konfigurationsdaten."]
+
+Achten Sie auf die korrekte Einstellung für [.guihint]#URL of remote site#.
+Die URL _muss hier immer_ mit `check_mk/` enden.
+Auch hier gilt, dass HTTPS empfehlenswert ist, weil auch die Konfiguration sensible Daten (zum Beispiel Passwörter) enthalten kann.
+Allerdings kommen zusätzlich Einstellungen bezüglich der Zertifikate hinzu, weil {CMK} zur Übertragung der Konfiguration eine HTTP(S)-Verbindung zu dieser URL nutzt und nicht nur darauf weiterleitet.
+Falls Sie für die Ausstellung der Server-Zertifikate eine interne _Certificate Authority_ (CA) verwenden, sollten Sie das CA-Zertifikat in [.guihint]#Global settings > Site management > Trusted certificate authorities for SSL# hinterlegen.
+Von der Verwendung der Checkbox [.guihint]#Ignore SSL certificate errors# raten wir ab.
+
+Als [.guihint]#Message broker port# geben Sie den nach Aktivierung des Piggyback-Hubs auf der Remote-Instanz ermittelten Port ein. 
+
+[#overview_new]
+Nachdem Sie die vorgenommenen Einstellungen gespeichert haben, sehen Sie in der Übersicht eine zweite Instanz:
+
+.Die neu eingebundene Instanz ist sichtbar, aber noch nicht verbunden.
+image::distributed_monitoring_before_login.png[alt="Die Übersicht der Verbindungen vor der Eingabe des Passworts.",fullscreen=1]
+
+[TIP]
+====
+Aktivieren Sie an dieser Stelle _noch nicht_ die ausstehenden Änderungen.
+Echt nicht.
+====
+
+[#livestatus_tls]
+=== SSL-Zertifikat prüfen und vertrauen
+
+Nachdem Sie die Remote-Instanz hinzugefügt haben, werden Sie in der Spalte, welche Details zur [.guihint]#Status connection# zeigt, zwei Dinge bemerken:
+
+Zum einen wird die Verbindung durch das Schildsymbol icon:icon_encrypted[] als verschlüsselt markiert.
+Und zum anderen wird {CMK} Ihnen mit einem weißen Kreuz auf rotem Grund icon:icon_cross[] anzeigen, dass der CA der Remote-Instanz (noch) nicht vertraut wird.
+Instanzzertifikate werden bei der Einrichtung einer Instanz erzeugt.
+Um dem Zertifikat der Remote-Instanz wirklich vertrauen zu können, müssen Sie sicherstellen, dass die der Zentralinstanz präsentierten Zertifikate den in der Remote-Instanz hinterlegten entsprechen.
+Hierfür vergleichen Sie die Fingerprints der Zertifikate.
+
+
+[#get_certificate]
+==== SSL-Zertifikate auslesen (Remote-Instanz)
+
+Die Fingerprints können Sie auf zwei Arten auslesen:
+Auf der Befehlszeile als Instanzbenutzer oder in der GUI.
+
+Besonders schnell geht es in der offen gelassenen Shell als Instanzbenutzer der Remote-Instanz mit dem Befehl `openssl`:
+
+[{shell-raw}]
+----
+{c-myremote1} openssl x509 -noout -fingerprint -sha256 -inform pem -in etc/ssl/sites/*.pem
+sha256 Fingerprint=D3:CA:FB:AD:23:42:F8:62:09:FA:B3:22:08:48:58:AC:9A:12:0C:03:F1:19:84:C0:76:3F:50:6D:36:1D:D7:EC
+{c-myremote1} openssl x509 -noout -fingerprint -sha256 -inform pem -in etc/ssl/ca.pem
+sha256 Fingerprint=DE:AD:B3:3F:01:61:55:0B:F2:E5:EC:C9:93:71:76:49:7A:6B:20:67:89:72:29:02:D5:CC:52:5A:D9:79:F0:F2
+----
+
+Alternativ können Sie die GUI nutzen:
+Loggen Sie sich an der Remote-Instanz mit dem dort für den Instanzadministrator vergebenen Benutzername und Passwort ein und gehen Sie dann mittels [.guihint]#Setup > Maintenance > Certificate overview# zur xref:certificates#[Zertifikatsübersicht].
+Achten Sie dort auf die [.guihint]#Fingerprints# der Zertifikate, deren Verwendungszweck in der Spalte [.guihint]#Purpose# als [.guihint]#Signing the site certificate# (CA-Zertifikat) und [.guihint]#The site certificate# (Instanzzertifikat) bezeichnet werden.
+
+
+[#trust_certificates]
+==== SSL-Zertifikaten vertrauen (Zentralinstanz)
+
+Mit einem Klick auf das Schildsymbol icon:icon_encrypted[] der einzubindenden Remote-Instanz gelangen Sie zu den Details der benutzten Zertifikate.
+
+Vergleichen Sie die beiden auf der Remote-Instanz ausgelesenen Fingerprints mit den angezeigten.
+Stimmen diese überein, klicken Sie auf den gehobenen Daumen icon:icon_trust[], um dem CA-Zertifikat zu vertrauen.
+
+.Um eine Verbindung zu Livestatus der Remote-Instanz herzustellen, müssen Sie dem CA-Zertifikat vertrauen.
+image::distributed_monitoring_certificate_details.png[]
+
+Danach werden beide Zertifikate als vertrauenswürdig gelistet, was in der Übersicht durch ein Häkchen auf grünem Grund icon:icon_checkmark[] symbolisiert wird.
+
+
+[#remote_login]
+=== Login an der Remote-Instanz
+
+Auch in den Details zur Spalte [.guihint]#Configuration connection# zeigen zwei Symbole, dass noch nicht alle nötigen Schritte abgeschlossen sind:
+
+Hier weist das weiße Kreuz auf rotem Grund icon:icon_cross[] darauf hin, dass noch kein [.guihint]#Login# auf der Remote-Instanz von {CMK} stattgefunden hat.
+Bei diesem Login tauscht die Zentralinstanz mit der Remote-Instanz ein Anmeldegeheimnis aus, über das dann in Zukunft alle weitere Kommunikation abläuft.
+Das Konto `cmkadmin` auf der Instanz wird dann deaktiviert.
+
+Klicken Sie auf das Schlüsselsymbol icon:icon_authok[] der anzubindenden Instanz.
+Im folgenden Formular verwenden Sie als [.guihint]#Login credentials# `cmkadmin` und das beim Anlegen der Remote-Instanz vergebene Passwort.
+Bestätigen Sie an dieser Stelle noch mit der Checkbox [.guihint]#Confirm overwrite#, dass Sie die Einstellungen wirklich überschreiben wollen.
+
+.Die erste Kontaktaufnahme zur Verteilung des Setups erfolgt mit Benutzername und Passwort.
+image::distributed_monitoring_login_credentials.png[alt="Eingabe des Logins für die Remote-Instanz."]
+
+Bei einem erfolgreichen Login werden Sie direkt in die Übersichtsseite weitergeleitet, wo ein Schlosssymbol icon:icon_autherr[] und das Häkchen auf grünem Grund icon:icon_checkmark[] den Erfolg anzeigen.
+
+
+.[#troubleshooting]#Wenn das Login an der Remote-Instanz fehlschlägt#
+[%collapsible]
+====
+Sollte es zu einem Fehler bei der Anmeldung kommen, kann dies verschiedene Gründe haben, unter anderem:
+
+* Die Remote-Instanz ist gerade gestoppt.
+* Die [.guihint]#URL of remote site# ist nicht korrekt eingestellt.
+* Die Remote-Instanz ist unter dem in der URL eingestellten Host-Namen _von der Zentralinstanz aus_ nicht erreichbar (DNS- oder Routing-Probleme).
+* Zentralinstanz und Remote-Instanz haben inkompatible {CMK}-Versionen oder Editionen.
+* Benutzer und/oder Passwort sind falsch.
+
+Gerade Probleme auf Routing-, DNS- oder Firewall-Ebene erfordern eine strukturierte Ursachensuche.
+Ist sichergestellt, dass die Remote-Instanz läuft, können Sie im Webbrowser testen, ob diese erreichbar ist -- oder irgendwo auf dem Weg eine Firewall blockiert.
+Klappt der Zugriff hier, können Sie sich per SSH auf der Zentralinstanz einloggen.
+Suchen Sie dort mit `curl -v pass:[http://remoteserver/myremote1]` nach Hinweisen, was das Login blockiert.
+====
+
+[#finish_connection]
+=== Abschluss der Einbindung
+
+Wenn alles geklappt hat, xref:glossar#activate_changes[aktivieren Sie die ausstehenden Änderungen].
+Auf der Übersichtsseite der ausstehenden Änderungen sehen Sie auch eine Übersicht der Livestatus-Verbindungen sowie des Synchronisationszustands der einzelnen Instanzen im zentralen Setup:
+
+.Aktivieren Sie die ausstehenden Änderungen, um die Einrichtung des verteilten Setups abzuschließen.
+image::distributed_monitoring_activate_pending_changes.png[alt="Die ausstehenden Änderungen nach dem Aufbau der Remote-Verbindung."]
+
+Ein Klick auf icon:icon_activate_changes[] [.guihint]#Activate on selected sites# synchronisiert nun alle Instanzen und aktiviert die ausstehenden Änderungen.
+Dies geschieht parallel, sodass sich die Gesamtzeit nach der Dauer bei der langsamsten Instanz richtet.
+In der Zeit enthalten sind die Erstellung eines Konfigurations-Snapshots für die jeweilige Instanz, das Übertragen per HTTP(S), das Auspacken des Snapshots auf der Instanz und das Aktivieren der Änderungen.
+
+Die möglichen Verbindungs- und Replikationszustände in den Spalten [.guihint]#Actions# und [.guihint]#Status# erklärt die xref:distributed_monitoring_reference#[Referenz für das verteilte Monitoring].
+
+
+[#sitespecific]
+=== Instanzspezifische globale Einstellungen
+
+Ein xref:distributed_monitoring_basics#central_setup[zentrales Setup] bedeutet zunächst, dass alle Instanzen eine gemeinsame und -- bis auf die überwachten Hosts -- identische Konfiguration haben.
+Allerdings werden Sie in vielen Fällen abweichende Einstellungen benötigen.
+Vielleicht haben Sie Ihr Monitoring nach Standorten gegliedert, und die Netzwerke an den verschiedenen Standorten sind unterschiedlich groß.
+Dann werden Sie kleinere Instanzen auf schwächerer Hardware betreiben und größere Instanzen auf stärkerer Hardware.
+Beides erfordert unterschiedliche xref:core_tuning#[Einstellungen der kernnahen Prozesse].
+
+Für solche Fälle gibt es instanzspezifische globale Einstellungen.
+Zu diesen gelangen Sie über das Zahnradsymbol icon:icon_configuration[] in der Instanzübersicht Ihres verteilten Monitorings ([.guihint]#Setup > General > Distributed monitoring#):
+
+.Jede Remote-Instanz verfügt über eigene globale Einstellungen.
+image::distributed_monitoring_site_specific_global_configuration.png[]
+
+Alles, was Sie jetzt einstellen, gilt nur für die ausgewählte Instanz.
+Auch die optische Hervorhebung für eine Abweichung vom Standard bezieht sich hier nur auf diese Instanz:
+
+.Wenn Sie Einstellungen ändern, können Sie diese sowohl mit den Standardwerten der Zentralinstanz als auch den Werkseinstellungen vergleichen.
+image::distributed_monitoring_site_specific_global_configuration_2.png[]
+
+[TIP]
+====
+Ist Ihnen aufgefallen, dass auch die Zentralinstanz über instanzspezifische globale Einstellungen verfügt?
+
+Der Grund dafür ist, dass Sie häufig Einstellungen vornehmen wollen, die für alle oder wenigstens die Mehrzahl der Remote-Instanzen gelten, aber eben nicht für die Zentralinstanz.
+Sie nehmen diese Einstellungen dann in den globalen Einstellungen für alle Instanzen (auf der Zentralinstanz unter [.guihint]#Setup > General > Global settings#) vor.
+Überschreiben Sie noch vor der Aktivierung der ausstehenden Änderungen diese für die Zentralinstanz durch deren instanzspezifische globale Einstellungen unter [.guihint]#Setup > General > Distributed monitoring#.
+====
+
+[#distribute_objects]
+== Zuordnung von Objekten zu Instanzen
+
+Alle Zugriffe auf einen überwachten Host geschehen konsequent von der Instanz aus, der dieser Host zugeordnet ist.
+Das betrifft nicht nur das eigentliche Monitoring, sondern auch die xref:glossar#service_discovery[Service-Erkennung], die xref:wato_monitoringagents#diagnosticpage[Diagnoseseite], die xref:glossar#notification[Benachrichtigungen], xref:alert_handlers#[Alert Handlers] und alles andere.
+
+
+[#hosts_and_folders]
+=== Hosts und Ordner Instanzen zuordnen
+
+Nachdem Ihre verteilte Umgebung eingerichtet ist, können Sie beginnen, diese zu nutzen.
+Eigentlich müssen Sie jetzt nur noch für jeden Host festlegen, von welcher Instanz aus dieser überwacht werden soll.
+Als Standard ist immer die Zentralinstanz eingestellt.
+
+Das nötige Attribut dazu heißt [.guihint]#Monitored on site#.
+Dieses können Sie für jeden einzelnen Host individuell einstellen.
+Aber natürlich bietet es sich an, es auf Ordnerebene zu konfigurieren:
+
+.Die Instanzzuordnung können Sie wie hier auf Ordnerebene konfigurieren oder direkt in den Einstellungen eines Hosts vornehmen.
+image::distributed_monitoring_monitored_on_site.png[alt="Auswahl der Instanz, auf der das Monitoring stattfinden soll."]
+
+
+[#add_move_hosts]
+=== Hosts neu aufnehmen oder umziehen
+
+Weitere Informationen zur Aufnahme von Hosts mit Agenten enthält der Artikel zur xref:agent_deployment#central_setup[Verteilung von Agentenpaketen].
+
+[#add_hosts]
+==== Hosts aufnehmen
+
+Das Aufnehmen von Hosts funktioniert wie gewohnt.
+Bis auf die Tatsache, dass das Monitoring und auch die Service-Erkennung von der jeweiligen Remote-Instanz durchgeführt wird, gibt es nichts Spezielles zu beachten.
+
+[#move_hosts]
+==== Hosts umziehen
+
+Beim _Umziehen_ von Hosts von einer zu einer anderen Instanz gibt es einige Dinge zu beachten.
+Es werden _weder aktuelle noch historische Statusdaten_ dieser Hosts übernommen.
+Lediglich die Konfiguration des Hosts bleibt erhalten -- ganz, als würden Sie den Host auf einer Instanz entfernen und auf der anderen _neu anlegen_.
+Das bedeutet unter anderem:
+
+* Automatisch erkannte Services werden nicht übernommen.
+Führen Sie daher nach dem Umziehen eine xref:glossar#service_discovery[Service-Erkennung] durch.
+
+* Host und Services befinden sich auf der Instanz, zu der sie umgezogen sind, zunächst im Zustand {PEND}.
+Zu eventuell aktuell vorhandenen Problemen werden neue Benachrichtigungen erzeugt und gegebenenfalls versendet.
+
+* Historische xref:graphing#[Metriken] gehen verloren.
+Dies können Sie vermeiden, indem Sie betroffene RRD-Dateien von Hand kopieren.
+Hinweise zum Umgang mit diesen Dateien finden Sie im xref:rrds#[Artikel zu RRDs].
+
+* Daten zur Verfügbarkeit und zu historischen Ereignissen gehen verloren.
+Eine Migration dieser Daten ist nicht möglich.
+
+Wenn die Kontinuität der Historie für Sie wichtig ist, sollten Sie schon beim Aufbau des Monitorings genau planen, welcher Host von wo aus überwacht werden soll.
+
+
+[#differences_monitoring]
+== Besonderheiten im Monitoring
+
+Ein verteiltes Monitoring verhält sich zwar fast wie ein einziges System, hat aber dennoch ein paar Besonderheiten.
+
+
+[#site_in_views]
+=== Angabe der Instanz in den Tabellenansichten
+
+Manche der mitgelieferten Tabellenansichten sind gruppiert nach der Instanz, von der ein Host überwacht wird.
+Das gilt zum Beispiel auch für [.guihint]#All hosts#:
+
+.Die Ansicht [.guihint]#All hosts# gliedert nach Instanzen.
+image::distributed_monitoring_all_hosts.png[]
+
+Auch bei den Details eines Hosts oder Services wird die Instanz angezeigt:
+
+.Der Instanzalias ist prominent in den Service-Details erkennbar.
+image::distributed_monitoring_service_check_mk.png[]
+
+Allgemein steht diese Information als Spalte beim Erzeugen von xref:views#edit[eigenen Tabellenansichten] zur Verfügung.
+Und es gibt einen Filter, mit dem Sie eine Ansicht auf Hosts aus einer bestimmten Instanz filtern können:
+
+image::distributed_monitoring_filter_by_site.png[width=58%]
+
+
+[#site_status_snapin]
+=== Snapin [.guihint]#Site status#
+
+Es gibt für die Seitenleiste das Snapin [.guihint]#Site status#, welches Sie mit icon:button_sidebar_add_snapin[[alt="Symbol zum Anzeigen aller Snapins."] einbinden können.
+Dieses zeigt den Status der einzelnen Instanzen.
+Außerdem bietet es die Möglichkeit, für den angemeldeten Benutzer vorübergehend Anfragen an eine einzelne Instanz durch einen Klick auf den Status zu deaktivieren und wieder zu aktivieren.
+Dies ist insbesondere bei {RE} praktisch, wenn eine oder mehrere Remote-Instanzen gerade zäh oder gar nicht antworten.
+Im Notfall ist die vorübergehende Deaktivierung auch gleich für alle Instanzen auf einmal durch Klick auf [.guihint]#Disable all# oder [.guihint]#Enable all# möglich.
+Deaktivierte Instanzen werden mit dem Status {conndisabled} angezeigt.
+
+Ein Klick auf den Namen einer Instanz bringt Sie zur Ansicht aller Hosts dieser Instanz.
+
+image::distributed_monitoring_snapin_site_status.png[width=42%]
+
+
+[#master_control_snapin]
+=== Snapin [.guihint]#Master control#
+
+Im verteilten Monitoring ändert das Snapin [.guihint]#Master control# sein Aussehen.
+Die globalen Schalter gibt es immer _pro Instanz_:
+
+image::distributed_monitoring_master_control.png[width=42%]
+
+
+[#next_steps]
+== Nächste Schritte
+
+Je nachdem, in welcher Umgebung Ihr verteiltes Monitoring arbeitet, werden Sie weitere Einstellungen vornehmen wollen oder müssen:
+
+* xref:omd_https#[{CMK} mit HTTPS absichern]
+* xref:distributed_monitoring_performance#[Performance im verteilten Monitoring optimieren]
+* xref:distributed_monitoring_notifications#[Benachrichtigungen im verteilten Monitoring einrichten]
+* xref:agent_deployment#[Verteilung von Agentenpaketen im verteilten Monitoring konfigurieren]
+// MFS: 3.0 Thema
+// * xref:metric_backend#[Verwendung des Metrik-Backends im verteilten Monitoring]
+
+////
+// MFS: Full translation end
