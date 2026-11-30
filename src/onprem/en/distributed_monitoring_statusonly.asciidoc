@@ -1,0 +1,271 @@
+// -*- coding: utf-8 -*-
+// IGNORE 
+// NONASCII 
+include::global_attr.adoc[]
+// MFS: nur-schauend?
+= Verteiltes Monitoring ohne zentrales Setup einrichten
+:title: Verteiltes Monitoring ohne zentrales Setup einrichten
+:description: Bestimmte Szenarien erfordern verteiltes Monitoring mit mehreren {CMK}-Instanzen. Dieser Artikel erklärt die Einrichtung ohne zentrales Setup.
+
+////
+{related-start}
+xref:livestatus#[Statusdaten abrufen via Livestatus]
+xref:cmc#[Der {CMK} Micro Core]
+xref:omd_basics#[Instanzen (Sites) mit omd verwalten]
+{related-end}
+////
+
+
+// MFS: Will be removed after translation
+
+[TIP]
+====
+This article is currently in translation.
+If you want to read it now, head over to link:../de/distributed_monitoring_setup.html[the German version of this article] and run it through your favorite machine translation tool.
+====
+
+
+// MFS: Full translation needed:
+////
+[#intro]
+== Einleitung
+
+Beim xref:distributed_monitoring_basics#[verteilten Monitoring] mit zentralem Status, aber ohne xref:distributed_monitoring_setup#[zentrales Setup] greift eine {CMK}-Instanz als Zentralinstanz auf eine oder mehrere weitere Instanzen zu, die bereits Hosts überwachen.
+Dabei erfolgt die Konfiguration jeder Remote-Instanz nicht von der Zentralinstanz aus, sondern innerhalb der jeweiligen Instanz.
+Daher können bestehende Einstellungen für zuvor einzeln betriebene Instanzen (die nun zu Remote-Instanzen werden) bei der Einrichtung des verteilten Monitorings beibehalten werden.
+
+In diesem Artikel führen wir Sie Schritt für Schritt durch die Einrichtung eines _verteilten Monitorings ohne zentrales Setup_.
+Die bereits lokal zur Kommunikation zwischen Monitoring-Kern und GUI verwendete Schnittstelle xref:livestatus#[Livestatus] wird hier über das Netzwerk freigegeben.
+Statt der lokalen GUI verbindet sich dann die GUI der Zentralinstanz zur Livestatus-Schnittstelle -- und damit direkt zum Monitoring-Kern -- der Remote-Instanz.
+
+[TIP]
+====
+Mischformen, in denen einige Remote-Instanzen ihre Konfiguration über das zentrale Setup erhalten und andere nicht, sind in der Praxis häufig anzutreffen.
+In diesem Fall unterscheiden wir zwischen Instanzen mit _autonomem Setup_ (für jene Instanzen, auf die nur mit zentralem Status zugegriffen wird) und solchen mit _zentralem Setup_.
+Sie können vorhandene Instanzen wie hier beschrieben mit wenigen Handgriffen zu einem verteilten Monitoring zusammenführen.
+Wenn später neu erstellte Remote-Instanzen dazukommen, haben Sie die Möglichkeit, für diese auch xref:distributed_monitoring_setup#[eine Verteilung der Konfiguration] zu aktivieren.
+====
+
+
+[#setup_distributed]
+== Einrichtung des verteilten Monitorings ohne zentrales Setup
+
+Dieses Kapitel zeigt die Einrichtung eines verteilten Monitorings mit einer Zentralinstanz und einer autonom konfigurierten Remote-Instanz.
+Die Vorgehensweise ist bei {RE} und den kommerziellen Editionen gleich.
+
+
+[#create_remote]
+=== Remote-Instanzen vorbereiten
+
+Wir gehen davon aus, dass Sie dieser Anleitung folgen, weil Ihre Remote-Instanzen bereits Hosts überwachen und der Aufwand der Neukonfiguration mit zentralem Setup zu groß wäre.
+Ferner gehen wir davon aus, dass beide Instanzen dieselbe {CMK}-Edition und -Version verwenden.
+Die xref:omd_basics#omd_create[Erstellung einer Instanz] zeigen wir daher an dieser Stelle nicht.
+
+
+[#livestatus_tcp]
+==== Livestatus über TCP freigeben
+
+[TIP]
+====
+Livestatus verwendet zwar SSL, um Einblicke in übertragene Daten zu verhindern, bietet aber keinen Zugriffsschutz.
+Jeder Teilnehmer eines Netzwerks, der den xref:ports#remote_incoming_cmk_outgoing#[Livestatus-Port] einer Remote-Instanz erreichen kann, hat die Möglichkeit, Monitoring-Daten abzufragen.
+Eine grundsätzlich empfohlene Sicherheitsmaßnahme ist daher die Verwendung der Einstellung `LIVESTATUS_TCP_ONLY_FROM` zur Zugriffsbeschränkung auf bestimmte IP-Adressen.
+Noch sicherer ist die Einschränkung über entsprechende Firewall-Regeln und gegebenenfalls die Verwendung eines VPN.
+====
+
+Der wichtigste Schritt ist die Freigabe von Livestatus via TCP im Netzwerk.
+Das Freigeben erledigen Sie als Instanzbenutzer bei gestoppter Instanz mit `omd config`:
+
+[{shell}]
+----
+{c-root} su - myremote1
+{c-myremote1} omd stop
+{c-myremote1} omd config
+----
+
+Wählen Sie jetzt [.guihint]#Distributed Monitoring#:
+
+++++
+include::distributed_monitoring_omd_config.xml[]
+++++
+
+Setzen Sie `LIVESTATUS_TCP` auf `on` und tragen Sie für `LIVESTATUS_TCP_PORT` eine freie Portnummer ein, die auf diesem Server eindeutig ist.
+Die Standardeinstellung dafür ist `6557`:
+
+++++
+include::distributed_monitoring_livestatus_tcp_activated.xml[]
+++++
+
+Achten Sie darauf, dass `LIVESTATUS_TCP_TLS` auf `on` ist.
+Nach dem Speichern starten Sie die Instanz wie gewohnt mit `omd start`:
+
+[{shell}]
+----
+{c-myremote1} omd start
+Starting agent-receiver...OK
+Starting rrdcached...OK
+Starting redis...OK
+Starting automation-helper...OK
+Starting ui-job-scheduler...OK
+Starting nagios...OK
+Starting apache...OK
+Starting dcd...OK
+Starting stunnel...OK
+Starting xinetd...OK
+Starting crontab...OK
+----
+
+Lassen Sie die Shell als Instanzbenutzer noch offen.
+Sie benötigen diese später noch, um die Fingerprints der SSL-Zertifikate auszulesen.
+
+[#connect_remote_sites]
+=== Remote-Instanzen in die Zentralinstanz einbinden
+
+Die Konfiguration des verteilten Monitorings wird ab jetzt auf der Zentralinstanz in der Übersicht des verteilten Monitorings via [.guihint]#Setup > General > Distributed monitoring# vorgenommen.
+Hier verwalten Sie die Verbindungen zu den einzelnen Instanzen.
+Dabei zählt die Zentralinstanz selbst auch als Instanz und ist bereits in der Liste eingetragen:
+
+.In der Übersicht der Verbindungen ist immer die lokale Instanz gelistet.
+image::distributed_monitoring_central_site.png[alt="Ansicht der Zentralinstanz in den Verbindungen."]
+
+
+[#connect_status]
+==== Livestatus-Zugriff aktivieren
+
+Legen Sie jetzt mit icon:icon_new[] [.guihint]#Add connection# die Verbindung zu Ihrer Remote-Instanz an.
+Im Abschnitt [.guihint]#Basic settings# tragen Sie als [.guihint]#Site ID# den Namen ein -- exakt so, wie Sie diesen bei `omd create` vergeben haben.
+Den Alias können Sie frei vergeben und auch später ändern.
+
+.Die [.guihint]#Site ID# muss dem Namen der Remote-Instanz exakt entsprechen.
+image::distributed_monitoring_basic_settings.png[alt="Die Basiseinstellungen für die Remote-Instanz."]
+
+Bei den Einstellungen der [.guihint]#Status connection# legen Sie fest, wie die Zentralinstanz den Status der Remote-Instanzen per Livestatus abfragt.
+Wichtig ist der Livestatus-Port, der dem auf der Remote-Instanz eingestellten entsprechen muss.
+Das Beispiel im Screenshot zeigt eine Verbindung mit dem Livestatus-Proxy (Standard bei den kommerziellen Editionen).
+Bei {RE} ist die direkte Verbindung Standard.
+Direktverbindungen sind für stabile Verbindungen mit kurzen Latenzen sehr gut geeignet (in einem LAN oder zwischen schnell angebundenen Standorten).
+Anpassungen für WAN-Verbindungen mit höheren Latenzen und Tuning des Livestatus-Proxys erklärt ein xref:distributed_monitoring_performance#[weiterführender Artikel].
+
+.Im Regelfall müssen Sie hier nur [.guihint]#Host# und [.guihint]#URL Prefix# eintragen und den [.guihint]#Port# überprüfen.
+image::distributed_monitoring_status_connection.png[alt="Eingabe der Statusdaten."]
+
+
+Der Eintrag bei [.guihint]#URL Prefix# enthält die Basis-URL Ihrer Instanz: Protokoll, Host-Name und Instanzname.
+Wenn Sie grundsätzlich per [#https_inline]#HTTPS# auf {CMK} zugreifen, dann ersetzen Sie im Protokollteil `http` durch `https`.
+Eine Verbindung mit HTTPS ist empfehlenswert, setzt aber voraus, dass der Webserver der Remote-Instanz HTTPS unterstützt.
+Dies muss auf Linux-Ebene des Servers Ihrer Remote-Instanz xref:omd_https#[konfiguriert werden].
+Bei der {CMK} Appliance kann xref:appliance_usage#ssl[HTTPS über die Weboberfläche eingerichtet] werden.
+
+[#livestatus_tls]
+==== SSL-Zertifikat prüfen und vertrauen
+
+Nachdem Sie die Remote-Instanz hinzugefügt haben, werden Sie in der Spalte, welche Details zur [.guihint]#Status connection# zeigt, zwei Dinge bemerken:
+
+Zum einen wird die Verbindung durch das Schildsymbol icon:icon_encrypted[] als verschlüsselt markiert.
+Und zum anderen wird {CMK} Ihnen mit einem weißen Kreuz auf rotem Grund icon:icon_cross[] anzeigen, dass der CA der Remote-Instanz (noch) nicht vertraut wird.
+Instanzzertifikate werden bei der Einrichtung einer Instanz erzeugt.
+Um dem Zertifikat der Remote-Instanz wirklich vertrauen zu können, müssen Sie sicherstellen, dass die der Zentralinstanz präsentierten Zertifikate den in der Remote-Instanz hinterlegten entsprechen.
+Hierfür vergleichen Sie die Fingerprints der Zertifikate.
+
+
+[#get_certificate]
+===== SSL-Zertifikate auslesen (Remote-Instanz)
+
+Die Fingerprints können Sie auf zwei Arten auslesen:
+Auf der Befehlszeile als Instanzbenutzer oder in der GUI.
+
+Besonders schnell geht es in der offen gelassenen Shell als Instanzbenutzer mit dem Befehl `openssl`:
+
+[{shell-raw}]
+----
+{c-myremote1} openssl x509 -noout -fingerprint -sha256 -inform pem -in etc/ssl/sites/*.pem
+sha256 Fingerprint=D3:CA:FB:AD:23:42:F8:62:09:FA:B3:22:08:48:58:AC:9A:12:0C:03:F1:19:84:C0:76:3F:50:6D:36:1D:D7:EC
+{c-myremote1} openssl x509 -noout -fingerprint -sha256 -inform pem -in etc/ssl/ca.pem
+sha256 Fingerprint=DE:AD:B3:3F:01:61:55:0B:F2:E5:EC:C9:93:71:76:49:7A:6B:20:67:89:72:29:02:D5:CC:52:5A:D9:79:F0:F2
+----
+
+Alternativ können Sie die GUI nutzen:
+Loggen Sie sich an der Remote-Instanz ein und gehen Sie mittels [.guihint]#Setup > Maintenance > Certificate overview# zur xref:certificates#[Zertifikatsübersicht].
+Achten Sie dort auf die [.guihint]#Fingerprints# der Zertifikate, deren Verwendungszweck in der Spalte [.guihint]#Purpose# als [.guihint]#Signing the site certificate# (CA-Zertifikat) und [.guihint]#The site certificate# (Site-Zertifikat) bezeichnet werden.
+
+
+[#trust_certificates]
+===== SSL-Zertifikaten vertrauen (Zentralinstanz)
+
+Mit einem Klick auf das Schildsymbol icon:icon_encrypted[] der einzubindenden Remote-Instanz gelangen Sie zu den Details der benutzten Zertifikate.
+
+Vergleichen Sie die beiden auf der Remote-Instanz ausgelesenen Fingerprints mit den angezeigten.
+Stimmen diese überein, klicken Sie auf den gehobenen Daumen icon:icon_trust[], um dem CA-Zertifikat zu vertrauen.
+
+.Um eine Verbindung zu Livestatus der Remote-Instanz herzustellen, müssen Sie dem CA-Zertifikat vertrauen.
+image::distributed_monitoring_certificate_details.png[]
+
+Danach werden beide Zertifikate als vertrauenswürdig gelistet, was in der Übersicht durch ein Häkchen auf grünem Grund icon:icon_checkmark[] symbolisiert wird.
+
+[#activate_changes]
+=== Änderungen aktivieren
+
+Aktivieren Sie nun die Änderungen.
+Anschließend sind die hinzugefügte Remote-Instanz und die von ihr überwachten Objekte im Monitoring sichtbar.
+
+
+[#cascading_livestatus]
+== Viewer-Instanzen einrichten
+
+{cee-only}
+Bei den kommerziellen Editionen ist es zudem möglich, das verteilte Monitoring um reine {CMK}-Viewer-Instanzen zu erweitern.
+Technisch wird dies über den Livestatus-Proxy umgesetzt:
+Die Zentralinstanz bekommt via Livestatus Daten von der Remote-Instanz und fungiert selbst als Proxy -- sie kann die Daten also an dritte Instanzen durchreichen.
+Diese Kette können Sie beliebig erweitern, also zum Beispiel eine zweite Viewer-Instanz an die erste anbinden.
+
+Mögliche Einsatzbereiche liegen dort, wo aus netzwerktopologischer Sicht oder wegen organisatorischer Anforderungen kein Zugriff auf eine Zentralinstanz gegeben werden soll oder kann.
+Oder wo die Viewer-Instanz aus diesen Gründen zwar eine Zentralinstanz erreicht, nicht aber deren Remote-Instanzen.
+Wenn dennoch Benutzer Einblick in die Zustände der Hosts einzelner Instanzen bekommen sollen, hilft der Livestatus-Proxy.
+
+[TIP]
+====
+Tatsächlich handelt es sich bei der Beziehung Remote-Instanz -- Zentralinstanz -- Viewer-Instanz immer um eine Kette, nie um einen Baum.
+In der Konfiguration einer einzelnen Instanz im verteilten Monitoring geben Sie an, auf welchem Port die Livestatus-Schnittstelle dieser Instanz zu erreichen ist (gegebenenfalls eingeschränkt auf Zugriffe von bestimmten Quelladressen aus).
+Auf diese Weise eingeholte Monitoring-Daten können Sie dann von der zugreifenden Instanz aus wiederum durch das Öffnen der Livestatus-Schnittstelle dieser Instanz zugänglich machen, sodass weitere Instanzen auf die Daten zugreifen können.
+Am Schluss einer solchen Kette steht eine Viewer-Instanz, in der die gesammelten Monitoring-Daten erscheinen.
+====
+
+
+[#central_proxy]
+=== Zentralinstanz vorbereiten
+
+Öffnen Sie auf der Zentralinstanz die Verbindungseinstellungen der freizugebenden Remote-Instanz über [.guihint]#Setup > General > Distributed monitoring#.
+Unter [.guihint]#Use Livestatus Proxy Daemon# aktivieren Sie die Option [.guihint]#Allow access via TCP# und geben einen freien Port an (hier `6560`).
+Bereits in den Standardeinstellungen verbindet sich der Livestatus-Proxy der Zentralinstanz mit den Livestatus-Ports der Remote-Instanzen.
+Die hinzugekommene Einstellung öffnet auf der Zentralinstanz einen Port für Anfragen der Viewer-Instanz.
+Dadurch können die Livestatus-Daten der Remote-Instanzen via Zentralinstanz an die Viewer-Instanzen weitergeleitet werden.
+
+Nehmen Sie diese Einstellung für jede Remote-Instanz vor, auf deren Monitoring-Daten die Viewer-Instanz zugreifen soll.
+Aktivieren Sie nach der Anpassung der Remote-Verbindung die ausstehenden Änderungen auf der Zentralinstanz.
+
+.Mit [.guihint]#Allow access via TCP# öffnen Sie einen Port, über den die Viewer-Instanz auf Livestatus-Daten der Remote-Instanz zugreifen kann.
+image::distributed_livestatus_cascading_master.png[alt="Verbindungseinstellungen im verteilten Monitoring mit aktiviertem TCP-Zugriff für Viewer-Instanzen."]
+
+[#viewer]
+=== Viewer-Instanz verbinden
+
+Erstellen Sie nun eine Viewer-Instanz.
+Öffnen Sie dort die Verbindungseinstellungen über [.guihint]#Setup > General > Distributed monitoring#.
+Aus Sicht der Viewer-Instanz ist die mit Proxy versehene Zentralinstanz eine normale Remote-Instanz:
+In den [.guihint]#Basic settings# geben Sie als [.guihint]#Site ID# den exakten Namen der durchgereichten Remote-Instanz an.
+
+.Die Einrichtung der durchgereichten Remote-Instanz entspricht der einer normalen Remote-Instanz.
+image::distributed_livestatus_cascading_viewer_01.png[alt="Instanz-ID in den Verbindungseinstellungen."]
+
+Im Bereich [.guihint]#Status connection# geben Sie als Host die Zentralinstanz an -- sowie den manuell vergebenen freien Port (hier `6560`).
+
+.Als Port müssen Sie den Port des Livestatus-Proxys auf der Zentralinstanz angeben.
+image::distributed_livestatus_cascading_viewer_02.png[alt="Verbindungseinstellungen mit Zentralinstanz und freiem Port für Livestatus."]
+
+Aktivieren Sie nun die ausstehenden Änderungen auf der Viewer-Instanz.
+Sobald die Verbindung steht, sehen Sie die gewünschten Hosts und Services der Remote-Instanz in den Dashboards und Tabellenansichten der Viewer-Instanz.
+
+Möchten Sie weiter kaskadieren, müssen Sie auf der Viewer-Instanz -- wie zuvor auf der Zentralinstanz -- ebenfalls den TCP-Zugriff auf den Livestatus-Proxy erlauben.
+
+////
+// MFS: Full translation end
