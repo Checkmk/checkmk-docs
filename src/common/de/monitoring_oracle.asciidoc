@@ -848,34 +848,38 @@ image::monitoring_oracle_custom_sql_advanced.png[]
 
 In {CMK} {v25} hat das neue Agentenplugin `mk-oracle-v2` eine Fähigkeit, die Benutzern von `mk_oracle` dabei hilft auf das neue Agentenplugin umzusteigen.
 Übertragen Sie dazu `mk-oracle-v2` auf Ihren Oracle-Host und führen Sie das Agentenplugin mit der Option `-M`, gefolgt vom Namen einer Konfigurationsdatei im alten Format, aus.
-// MFS: Das ging mir sonst zu schnell...
 Das Agentenplugin liest dann die Konfiguration für das alte `mk_oracle` ein und gibt sie in dem Format aus, die das `mk-oracle-v2` erwartet.
 
-Das kann dann beispielsweise so aussehen:
+Als Beispiel nehmen wir eine Konfigurationsdatei von `mk_oracle` mit dem folgenden Inhalt:
+
+./etc/check_mk/mk_oracle.cfg
+[{file}]
+----
+# Syntax
+# DBUSER='USERNAME:PASSWORD:ROLE:HOST:PORT:TNSALIAS'
+DBUSER='checkmk:myPassword'
+
+DBUSER_MYINST1='cmk_specific1:myPassword1:SYSDBA:localhost:1521'
+DBUSER_MYINST2='cmk_specific2:myPassword2::localhost::INST2'
+
+ASMUSER='cmk_asm:myASMPassword:SYSASM'
+----
+
+Die Migrationsfunktion von `mk-oracle-v2` macht daraus:
 
 [{shell}]
 ----
 {c-root}  /usr/lib/check_mk_agent/plugins/libexec/mk-oracle-v2/mk-oracle-v2 -M /etc/check_mk/mk_oracle.cfg
-# --- Converted from /etc/check_mk/mk_oracle.cfg at 2026-06-29 19:00:00 UTC ---
-# # Syntax
-# # DBUSER='USERNAME:PASSWORD:ROLE:HOST:PORT:TNSALIAS'
-# DBUSER='checkmk:myPassword'
-# 
-# DBUSER_MYINST1='cmk_specific1:myPassword1:SYSDBA:localhost:1521'
-# DBUSER_MYINST2='cmk_specific2:myPassword2::localhost::INST2'
-# 
-# ASMUSER='cmk_asm:myASMPassword:SYSASM'
+# --- Converted from /etc/check_mk/mk_oracle.cfg at 2026-12-08 14:18:25 UTC ---
 # --- Known environment variables defined in legacy config ---
-# DBUSER_MYINST2 cmk_specific2:myPassword2::localhost::INST2
-# ASMUSER cmk_asm:myASMPassword:SYSASM
-# DBUSER checkmk:myPassword
-# DBUSER_MYINST1 cmk_specific1:myPassword1:SYSDBA:localhost:1521
+# DBUSER ***
+# DBUSER_MYINST1 ***
+# ASMUSER ***
+# DBUSER_MYINST2 ***
 # --- Unified Config ---
 ---
 oracle:
   main:
-    connection:
-      hostname: localhost
     authentication:
       username: "checkmk"
       password: "myPassword"
@@ -884,16 +888,6 @@ oracle:
       asm_password: "myASMPassword"
       asm_role: sysasm
     instances:
-      - sid: $ORACLE_SID
-        alias: $ORACLE_SID
-      - sid: MYINST2
-        alias: INST2
-        connection:
-          hostname: localhost
-        authentication:
-          username: "cmk_specific2"
-          password: "myPassword2"
-          type: standard
       - sid: MYINST1
         connection:
           hostname: localhost
@@ -903,14 +897,35 @@ oracle:
           password: "myPassword1"
           type: standard
           role: sysdba
+      - sid: MYINST2
+        alias: INST2
+        connection:
+          hostname: localhost
+        authentication:
+          username: "cmk_specific2"
+          password: "myPassword2"
+          type: standard
+Next steps:
+1. Validate the migrated configuration on this host:
+     /usr/lib/check_mk_agent/plugins/libexec/mk-oracle-v2/mk-oracle-v2 --no-spool -c <mk-oracle.yml>
+2. Validate the resulting services: delete the cache files of the legacy
+   mk_oracle plug-in (oracle_*.cache) from the agent's cache directory (on
+   Linux /var/lib/check_mk_agent/cache, or /opt/checkmk/agent/default/runtime/cache
+   for a single-directory installation), wait for the next monitoring cycle
+   and check the Oracle services of the host in Checkmk.
 ----
 
-Standardmäßig schreibt `mk-oracle-v2` die migrierte Konfiguration auf die Standardausgabe.
-Wir empfehlen das auch unbedingt im ersten Schritt, damit Sie die Ausgabe erst einmal prüfen können.
-Der Output enthält zuerst Ihre alte Konfiguration als Kommentar.
-Zu Referenzzwecken bietet es sich an, diesen Kommentar eine Weile vorzuhalten.
+Standardmäßig schreibt `mk-oracle-v2` die migrierte Konfiguration auf die Standardausgabe, damit Sie sie zuerst prüfen können.
+Die Ausgabe beginnt mit einer Kopfzeile und, als Kommentar, der Liste der gefundenen Variablen.
+Die Werte von Variablen, die Anmeldedaten enthalten, werden in dieser Liste als `***` angezeigt.
+In der Konfiguration selbst stehen die Anmeldedaten im Klartext, da das Agentenplugin sie benötigt, um sich bei der Datenbank anzumelden.
+Schützen Sie die Datei entsprechend oder verwenden Sie stattdessen ein xref:oracle_wallet[Oracle Wallet].
 
-Wenn alles passt, können Sie `mk-oracle-v2` mit der Option `--migrate-output` dazu anweisen, den Output direkt in eine Datei zu schreiben.
+Am Ende einer erfolgreichen Migration zeigt `mk-oracle-v2` die nächsten Schritte (Next steps) an.
+Diese werden auf die Standardfehlerausgabe geschrieben und sind daher nicht Teil der Konfiguration, auch wenn Sie die Ausgabe in eine Datei umleiten.
+Wie Sie das Agentenplugin manuell aufrufen und welche Umgebungsvariablen es dafür benötigt, lesen Sie im Kapitel xref:manual_call[Agentenplugin manuell aufrufen].
+
+Wenn alles passt, schreiben Sie die Konfiguration mit der Option `--migrate-output` direkt in eine Datei:
 
 [{shell}]
 ----
@@ -919,9 +934,10 @@ Wenn alles passt, können Sie `mk-oracle-v2` mit der Option `--migrate-output` d
     --migrate-output /etc/check_mk/mk-oracle.yml
 ----
 
-Sollte der Migrationsbefehl Teile Ihrer alten Konfiguration nicht migrieren können, so wird dies als `#WARNING` klar in der Ausgabe angezeigt.
+Viele Einstellungen, die nicht migriert werden können, sind in der Ausgabe mit `# WARNING:` markiert.
+Gleichen Sie die Ausgabe in jedem Fall mit den folgenden Tabellen ab:
 
-Der folgenden Tabelle können Sie entnehmen, welche Variablen der Konfiguration von `mk_oracle` auf welche Weise übersetzt werden:
+//Der folgenden Tabelle können Sie entnehmen, welche Variablen der Konfiguration von `mk_oracle` auf welche Weise übersetzt werden:
 
 // MFS: Wir sollten diskutieren, ob es besser ist, für bessere Lesbarkeit auf den Doppelpunkt (Tabelle und Fließtext) zu verzichten. Dieser ist ja nicht Teil der Variablen, sondern ein Separator. Wir müssten sonst bei der Erläuterung von JSON ebenfalls Anführungszeichen und Doppelpunkt zeigen.
 // MFS: Der Verzicht auf den Doppelpunkt würde zudem koppeln erleichtern.
@@ -929,20 +945,21 @@ Der folgenden Tabelle können Sie entnehmen, welche Variablen der Konfiguration 
 [cols="3,7",options="header"]
 |===
 |Alte Variable... | ...wird migriert zu:
-| `DBUSER` (required)                        | Top-level `connection:` (Host-Name, Port) und `authentication:`, zusätzlich den ersten Eintrag bei `instances:`
-| `DBUSER_<SID>`                             | Ein Eintrag `instances:` für jede `SID` mit Einträgen für `connection:` und `authentication:` pro Instanz
-| `ASMUSER`                                  | `asm_username`, `asm_password`, `asm_role` unterhalb von `authentication:`
-| `REMOTE_INSTANCE_<ID>`                     | Ein Eintrag `instances:` pro ID inklusive des `piggyback_host:` (nur Linux/AIX)
-| `SYNC_SECTIONS` / `ASYNC_SECTIONS`         | `sections:` mit Attribut `is_async: false` / `true`
-| `SYNC_ASM_SECTIONS` / `ASYNC_ASM_SECTIONS` | `sections:` mit Attribut `affinity: "asm"` (`"all"` )
-| `CACHE_MAXAGE`                             | `cache_age:`
-| `SQLS_MAX_CACHE_AGE`                       | `custom_metrics_cache_age:`
-| `MAX_TASKS`                                | `options.threads:` (Nur für Werte ≥ 2, maximal jedoch 8)
-| `ONLY_SIDS`                                | `discovery.include:` (mit `detect: true`)
-| `SKIP_SIDS`, `EXCLUDE_<SID>="ALL"`         | `discovery.exclude:` (mit `detect: true`)
-| `TNS_ADMIN`                                | `connection.tns_admin:`
-| `OLRLOC`                                   | `connection.oracle_local_registry:`
-| `SQLS_SECTIONS` + pro Sektion `SQLS_*`     | `custom_metrics:`
+| `DBUSER` (required) | `authentication:` auf oberster Ebene. Enthält `DBUSER` einen Host-Namen oder Port, zusätzlich `connection:` auf oberster Ebene. Enthält es einen TNS-Alias, zusätzlich einen Eintrag `alias:` unter `instances:`.
+| `DBUSER_<SID>` | Ein Eintrag `sid:` unter `instances:` für jede `SID`. Enthält der Eintrag einen Host-Namen oder Port, zusätzlich `connection:` in diesem Eintrag. Enthält er Anmeldedaten, zusätzlich `authentication:`. Enthält er einen TNS-Alias, zusätzlich `alias:`.
+| `ASMUSER` | `asm_username:`, `asm_password:` und `asm_role:` unter `authentication:` auf oberster Ebene. Ist der Benutzer `/`, stattdessen `asm_type: wallet` ohne Benutzername und Passwort.
+| `REMOTE_INSTANCE_<ID>` | Ein Eintrag `instances:` pro ID mit `sid:`, `connection:` und `authentication:`. Enthält die Variable einen TNS-Alias, zusätzlich `alias:`. Unter Windows wird die Variable nicht migriert.
+| `SYNC_SECTIONS` / `ASYNC_SECTIONS` | Ein Eintrag pro Sektion unter `sections:`. Sektionen aus `ASYNC_SECTIONS` erhalten `is_async: true`, alle anderen `is_async: false`.
+| `SYNC_ASM_SECTIONS` / `ASYNC_ASM_SECTIONS` | Einträge unter `sections:` mit `affinity: "asm"`, oder `affinity: "all"`, wenn die Sektion auch in `SYNC_SECTIONS` oder `ASYNC_SECTIONS` steht. Aus der Sektion `instance` wird `asm_instance`.
+| `CACHE_MAXAGE` | `cache_age:`
+| `SQLS_MAX_CACHE_AGE` | `custom_metrics_cache_age:`, nur wenn auf oberster Ebene der Konfiguration gesetzt. Ein Wert innerhalb einer Sektion für benutzerdefinierte SQL-Abfragen wird nicht migriert.
+| `MAX_TASKS` | `options.threads:` (nur für Werte ≥ 2, maximal jedoch 8). `threads` legt fest, wie viele Sektionen einer Instanz parallel abgefragt werden. Instanzen werden nacheinander abgefragt.
+| `ONLY_SIDS` | `discovery.include:` (mit `detect: true`)
+| `SKIP_SIDS` | `discovery.exclude:` (mit `detect: true`). Ist zusätzlich `discovery.include:` gesetzt, hat `discovery.exclude:` keine Wirkung.
+| `EXCLUDE_<SID>="<section> ..."` | Ein Eintrag unter `excluded_sections:` mit `target_id:` und `sid:` sowie der Liste der Sektionen. Der Ausschluss gilt nur für eine Instanz, die allein über `sid:` identifiziert wird, nicht für eine mit zusätzlichem `alias:`.
+| `TNS_ADMIN` | `connection.tns_admin:`. Das gilt auch, wenn `TNS_ADMIN` nur in der Shell gesetzt ist, in der Sie `mk-oracle-v2 -M` ausführen.
+| `OLRLOC` | `connection.oracle_local_registry:`
+| `SQLS_SECTIONS` + pro Sektion `SQLS_*` | Ein Eintrag unter `custom_metrics:` pro Sektion, benannt nach der Sektion, mit `path:` (aus `SQLS_DIR` und `SQLS_SQL`) und, falls gesetzt, `header_name:` und `header_sep:` (aus `SQLS_SECTION_NAME` und `SQLS_SECTION_SEP`). Sektionen, die mit `SQLS_SIDS` oder `SQLS_TNSALIAS` eingeschränkt sind, stehen im Eintrag der jeweiligen Instanz unter `instances:`, alle anderen auf oberster Ebene.
 |===
 
 Die Einträge in der folgenden Tabelle werden nicht automatisch migriert und müssen von Ihnen händisch an das neue Plugin angepasst werden:
@@ -1819,5 +1836,4 @@ oracle:
       - sessions:
     cache_age: 600
     custom_metrics_cache_age: 600
-    piggyback_host: 'mypiggybackhost'
 ----
