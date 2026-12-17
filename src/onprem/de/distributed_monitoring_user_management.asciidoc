@@ -1,10 +1,11 @@
 // -*- coding: utf-8 -*-
-// IGNORE 
+// IGNORE [Instanz]
 // NONASCII
 include::global_attr.adoc[]
 = Benutzer zentral verwalten in verteilten Umgebungen
 :title: Benutzer zentral verwalten in verteilten Umgebungen
 :description: In verteilten Umgebungen können Sie die Benutzer für einzelne {CMK}-Instanzen zentral verwalten. Lesen Sie hier, welche Möglichkeiten Sie dazu haben.
+:diataxis: howto
 
 {related-start}
 xref:user_management_external#[Externe Benutzerverwaltung für {CMK}]
@@ -12,6 +13,15 @@ xref:saml#[Anmeldung mit SAML]
 xref:ldap#[Benutzerverwaltung mit LDAP/Active Directory]
 xref:wato_user#[Benutzer, Zuständigkeiten, Berechtigungen]
 {related-end}
+
+////
+ES:
+- last style check 2026-12-15
+- last fact check 2026-12-17
+////
+
+// ES-todo: Von distributed_monitoring_basics an geeigneter Stelle hierhin verweisen (ggf. mit mehreren Querverweisen zu spezifischen Abschnitten dieses Artikels)
+// ES-todo: Hinweise auf REST-API (z.B. bei Abschnitten über Zugangsbeschränkungen) einfügen
 
 [#intro]
 == Einleitung
@@ -23,33 +33,214 @@ Dieser Artikel beschreibt, wie Sie Zugänge von der Zentralinstanz aus an die ge
 
 [#htpasswd]
 == Manuell angelegte Benutzer
-// ES-todo: wie "normale" Benutzer (htpasswd) an die Instanzen verteilt werden
+
+{CMK}-Benutzer können Sie in der Zentralinstanz über [.guihint]#Setup > Users > Users > Add user# xref:wato_user#user_config[anlegen].
+Nachdem Sie einen neuen Benutzer gespeichert haben, xref:glossar#activate_changes[aktivieren Sie die ausstehenden Änderungen].
+Bei der Aktivierung erhalten die verbundenen Remote-Instanzen den neuen Stand der Benutzerliste.
+Wegen der zentralen Verwaltung aller Benutzer müssen die IDs immer eindeutig sein.
+
+Benutzer, die auf diese Weise manuell angelegt wurden, können sich auf jeder Instanz anmelden, die ihre Konfiguration von der Zentralinstanz erhält.
+Hiervon ausgenommen sind diejenigen Instanzen, für die in ihren Einstellungen unter [.guihint]#Setup > General > Distributed monitoring > [Instanz]# die Option [.guihint]#Users are allowed to directly log in into the web GUI of this site# deaktiviert wurde.
+Um den Zugang eines Benutzers auf bestimmte Instanzen einzuschränken, arbeiten Sie mit xref:#saml_distributed[SAML-Verbindungen], xref:#ldap_distributed[LDAP-Verbindungen] oder mit xref:#multitenancy[{ME}].
+
 
 [#password_changes]
-=== Passwort-Änderungen
-// ES-todo: beschreiben, was mit Passwort-Änderungen auf Remote Sites passiert; ggf. später woanders in diesem Artikel platzieren
+=== Passwortänderungen
+// KNW-2221
 
-[#assign_saml_connection]
-== SAML-Verbindungen zu bestimmten Instanzen zuweisen
+Im verteilten Monitoring mit zentralem Setup ist es Benutzern auf Remote-Instanzen nicht möglich, ihr Passwort zu ändern.
+Benutzer, die sich in der Zentralinstanz anmelden können und die Berechtigung [.guihint]#Edit the user password# besitzen, können ihr Passwort auf der Zentralinstanz ändern und das neue Passwort dann auch zur Anmeldung auf Remote-Instanzen verwenden, zu denen sie Zugang haben.
 
-// ES-todo (CMK-34062)
+
+[#assign_connection]
+== Authentifizierungsverbindungen zu bestimmten Instanzen zuweisen
+// KNW-2264
+// CMK-34062
 ////
 SAML on distributed sites
-* Admins assign a SAML connector to a remote site via Setup > Distributed Monitoring > [site] > Authentication connections.
+* Admins assign a SAML connector to a remote site via Setup > General > Distributed monitoring > [site] > Authentication connections.
 * Two modes: pick an explicit list of connectors, or inherit from the central site's assignment. A remote site can use SAML without the central site using it.
 * The assignment persists across central config pushes — it is not overwritten.
 * Sessions are site-scoped: a session on a remote site does not affect other sites.
 * New users logging in via SAML on a remote site for the first time are automatically created with default attributes.
 ////
 
-[#assign_ldap_connection]
-== LDAP-Verbindungen zu bestimmten Instanzen zuweisen
+Wenn Sie auf der Zentralinstanz eine xref:saml#[SAML-Verbindung] (in kommerziellen Editionen) oder xref:ldap#[LDAP-Verbindung] zum Authentifizieren von Benutzern eingerichtet haben, können Sie entscheiden, welche Verbindungen auf welchen Remote-Instanzen verfügbar sein sollen.
+Wählen Sie dazu unter [.guihint]#Setup > General > Distributed monitoring > [Instanz]# im Kasten [.guihint]#User configuration# die gewünschten Verbindungen für die Einstellung [.guihint]#Authentication connections# aus.
+Bei neu angelegten Instanzen sind standardmäßig alle eingerichteten Authentifizierungsverbindungen verfügbar ([.guihint]#Use all# für [.guihint]#SAML# und [.guihint]#LDAP#, in {RE} nur für [.guihint]#LDAP#).
+// ES: Besonderheiten beim Update/Migration werden in update_major geliefert
 
-// ES-todo (KNW-2264)
+.Für neue Instanzen sind standardmäßig alle eingerichteten SAML- und LDAP-Verbindungen verfügbar.
+image::distributed_monitoring_user_management_user_configuration.png[alt="Zugewiesene Authentifizierungsverbindungen für eine Instanz."]
+
+Benutzer können auf Remote-Instanzen existieren, ohne auf der Zentralinstanz bekannt zu sein.
+Das ist dann der Fall, wenn ein Benutzer sich über eine Authentifizierungsverbindung zwar auf einer oder mehreren Remote-Instanzen anmeldet, aber nie auf der Zentralinstanz.
+Sie können Authentifizierungsverbindungen einer Remote-Instanz später wieder entfernen, um Anmeldungen von Benutzern über die jeweilige Verbindung zu xref:#lockout[verhindern].
+
+
+[#saml_distributed]
+=== SAML in verteilten Umgebungen
+
+{cce-only}
+In den kommerziellen Editionen von {CMK} können Sie SAML-Verbindungen zur Benutzeranmeldung einrichten.
+Beachten Sie, dass für die Anmeldung über SAML eine Verbindung zwischen dem Gerät, von dem aus die Remote-Instanz betrachtet wird, und dem Identity Provider möglich sein muss.
+
+Bei der Ersteinrichtung einer SAML-Verbindung hinterlegen Sie beim Identity Provider Informationen zur xref:saml#communication_settings[Kommunikation mit Ihrer {CMK}-Instanz], beispielsweise für die Zentralinstanz.
+Dabei generiert {CMK} für Sie automatisch beim Speichern die URLs für den [.guihint]#Metadata endpoint# und den [.guihint]#Assertion Consumer Service endpoint#.
+Um die SAML-Verbindung auf einer Remote-Instanz zu nutzen, muss die [.guihint]#Assertion Consumer Service URL# der jeweiligen Remote-Instanz zusätzlich beim Identity Provider hinterlegt werden.
+
+{CMK} leitet die [.guihint]#Assertion Consumer Service URL# für eine Remote-Instanz automatisch von der [.guihint]#URL of remote site# ab, die in den Instanzeinstellungen im Kasten [.guihint]#Configuration connection# eingetragen ist.
+Diese URL muss daher sowohl von der Zentralinstanz aus als auch von den Geräten der Benutzer erreichbar sein.
+Wie bei der Ersteinrichtung von SAML-Verbindungen ist auch hier die Verwendung von HTTPS xref:saml#prerequisites[zwingend notwendig].
+
+
+[.tabs]
+====
+[#remote_entra_id]#Entra ID#::
++
+--
+// ES: Die Infos in diesem Tab konnte ich nicht selbst testen. Bitte beim Reviewen prüfen, ob das alles tatsächlich so aussieht und funktioniert wie beschrieben.
+Die anzupassenden SAML-Einstellungen finden Sie im Bereich [.guihint]#Manage > Single sign-on# Ihrer Applikation in Entra ID.
+Sie können die hier hinterlegten Werte bearbeiten.
+Für die Einstellung [.guihint]#Reply URL (Assertion Consumer Service URL)# können Sie ergänzend zur schon vorhandenen URL noch die URL der Remote-Instanz einfügen, die Sie zusätzlich anbinden möchten.
+Die benötigte URL hat die Form `\https://myserver.example.com/myremote/check_mk/saml_acs.py?acs`.
+
+Wiederholen Sie diese Schritte für jede Remote-Instanz, der diese SAML-Verbindung zugewiesen werden soll.
+Die Obergrenze für die Anzahl von {CMK}-Instanzen, die auf diese Weise in einer gemeinsamen Applikation in Entra ID hinterlegt werden können, entnehmen Sie der Dokumentation des Anbieters.
+
+Stellen Sie abschließend sicher, dass die URL, die zur Zentralinstanz gehört, als [.guihint]#Default# markiert ist.
+--
+// [#remote_google]#Google Cloud#::
+// +
+// --
+// todo
+// --
+[#remote_okta]#Okta#::
++
+--
+Im Reiter [.guihint]#General# Ihrer Applikation in Okta können Sie mit [.guihint]#Edit# die SAML-Einstellungen anpassen.
+Im Bereich [.guihint]#Configure SAML# öffnen Sie mit [.guihint]#Show Advanced Settings# die ausführliche Konfiguration.
+Unter [.guihint]#Other Requestable SSO URLs# fügen Sie ergänzend die URL der Remote-Instanz ein, die Sie zusätzlich anbinden möchten.
+Die benötigte URL hat die Form `\https://myserver.example.com/myremote/check_mk/saml_acs.py?acs`.
+
+Wiederholen Sie diese Schritte für jede Remote-Instanz, der diese SAML-Verbindung zugewiesen werden soll.
+Die Obergrenze für die Anzahl von {CMK}-Instanzen, die auf diese Weise in einer gemeinsamen Applikation in Okta hinterlegt werden können, entnehmen Sie der Dokumentation des Anbieters.
+
+Die URL, die zur Zentralinstanz gehört, muss weiterhin im oberen Bereich der Einstellungen im Feld [.guihint]#Single sign-on URL# hinterlegt bleiben.
+--
+====
+
+[TIP]
+====
+Falls die Metadaten des Identity Providers über eine URL verfügbar gemacht werden, muss diese URL von den Remote-Instanzen aus erreichbar sein.
+Andernfalls wird die Anmeldung über die SAML-Verbindung fehlschlagen.
+Falls Ihre Umgebung dies nicht zulässt, können Sie die Metadaten in den Einstellungen der SAML-Verbindung im Kasten [.guihint]#Identity provider connection# in XML-Form xref:saml#communication_settings[zur Verfügung stellen].
+====
+
+Sobald eine SAML-Verbindung für eine Remote-Instanz aktiv ist, können Benutzer sich auf dieser Instanz mit ihren Zugangsdaten einloggen.
+Dabei wird beim jeweils ersten Zugriff ein entsprechender {CMK}-Benutzer xref:user_management_external#saml[angelegt] -- allerdings nur für genau diese Instanz.
+SAML-Benutzer, die sich nie bei der Zentralinstanz anmelden, existieren nur auf den Remote-Instanzen, auf denen sie bekannt sind.
+
+Anders verhält es sich mit SAML-Benutzern, die sich bei der Zentralinstanz anmelden.
+Diese werden beim nächsten Aktivieren der ausstehenden Änderungen auf alle Remote-Instanzen verteilt, die ihre Konfiguration xref:distributed_monitoring_basics#central_setup[von der Zentralinstanz erhalten].
+Falls ein gleichnamiger Benutzer auf einer Remote-Instanz schon vorhanden ist, wird er durch den Benutzer von der Zentralinstanz überschrieben.
+
+
+[#ldap_distributed]
+=== LDAP in verteilten Umgebungen
+
+LDAP-Benutzer können in allen {CMK}-Instanzen durch die xref:ldap#sync_interval[Synchronisierung der Instanz mit einem angebundenen LDAP-Dienst] entstehen.
+In verteilten Umgebungen mit zentralem Setup können sie auch von der Zentralinstanz zu Remote-Instanzen übertragen werden.
+Jede Instanz in Ihrer verteilten Umgebung muss die LDAP-Dienste kontaktieren können, deren Verbindungen ihr über [.guihint]#Setup > General > Distributed monitoring > [Instanz]# im Kasten [.guihint]#User configuration# unter [.guihint]#Authentication connections# oder [.guihint]#Attribute sync connections# zugewiesen wurden.
+
+Für Verbindungen, die als [.guihint]#Authentication connections# für eine Instanz zugewiesen wurden, muss ein Kontakt von dieser Instanz aus bei jeder Anmeldung eines LDAP-Benutzers möglich sein, da Passwörter von LDAP-Benutzern nicht in {CMK} gespeichert werden.
+
+
+[#attribute_sync]
+== Synchronisierung von Attributen
+
+Wenn Sie eine xref:user_management_external#[externe Benutzerverwaltung] nutzen, können Sie beim Einrichten von SAML- und LDAP-Verbindungen konfigurieren, welche Attribute aus dem angebundenen Dienst für {CMK}-Benutzer übernommen werden sollen.
+
+Im verteilten Monitoring können Sie für jede Instanz separat konfigurieren, welche LDAP-Verbindungen diese Instanz zur regelmäßigen Synchronisierung von Daten über Benutzer verwenden soll.
+Wählen Sie dazu unter [.guihint]#Setup > General > Distributed monitoring > [Instanz]# im Kasten [.guihint]#User configuration# für die Einstellung [.guihint]#Attribute sync connections# die gewünschten Verbindungen aus.
+Damit beeinflussen Sie auch die eventuelle xref:user_management_external#user_unification[Zusammenführung von SAML- und LDAP-Benutzern] auf der jeweiligen Instanz.
+
+
+[#visibility]
+== Sichtbarkeit von Objekten im Monitoring steuern
+
+Beim verteilten Monitoring mit zentralem Status können alle Monitoring-Zustände auf der Zentralinstanz sichtbar werden.
+Je nach Konfiguration können auch xref:distributed_monitoring_statusonly#cascading_livestatus[Remote-Instanzen] die Zustände darstellen, die von der Zentralinstanz oder von anderen Remote-Instanzen abgerufen wurden.
+
+Möglicherweise sollen Ihre Benutzer nur eine Teilmenge der Objekte im Monitoring sehen dürfen.
+Nutzen Sie zur Steuerung der Sichtbarkeit der überwachten Objekte xref:wato_user#contact_groups[Kontaktgruppen].
+
+Manuell auf der Zentralinstanz angelegte Benutzer können sich grundsätzlich an allen Remote-Instanzen anmelden.
+Sie sehen dort aber nur dann Informationen über überwachte Objekte, wenn sie den entsprechenden Kontaktgruppen angehören.
+Benutzer, deren Rolle die Berechtigung [.guihint]#See all host and services# beinhaltet, sehen unabhängig von ihren zugeordneten Kontaktgruppen sämtliche Objekte, die der jeweils betrachteten Instanz bekannt sind.
+
+Für Benutzer, die über xref:#saml_distributed[SAML-Verbindungen] oder xref:#ldap_distributed[LDAP-Verbindungen] authentifiziert werden, können Sie die Sichtbarkeit auf der Ebene der einzelnen Verbindungseinstellungen steuern.
+Hier legen Sie fest, welche Kontaktgruppen Benutzer anhand ihrer Attributwerte erhalten.
+In den Einstellungen jeder Instanz unter [.guihint]#Setup > General > Distributed monitoring > [Instanz]# legen Sie fest, xref:#assign_connection[welche Verbindungen] für die Anmeldung jeweils zur Verfügung stehen.
+
+
+[#lockout]
+== Benutzer sperren oder löschen
+
+Benutzer, die auf der Zentralinstanz über eine bestimmte Verbindung bekannt sind, können gesperrt werden wie in den Artikeln über xref:saml#lockout[SAML] und xref:ldap[LDAP] beschrieben.
+// ES-todo: xref ändern, sobald der Abschnitt #lockout in ldap existiert
+
+Bei der Nutzung von externen Diensten zur Benutzerverwaltung ist es möglich, dass Benutzer sich ausschließlich auf Remote-Instanzen anmelden und dadurch nur dort existieren, auf der Zentralinstanz aber nicht bekannt sind.
+Diese Benutzer erscheinen auch im zentralen Setup nicht unter [.guihint]#Setup > Users > Users#.
+
+Sie können solche Benutzer dauerhaft aus der jeweiligen Remote-Instanz ausschließen.
+
+Stellen Sie dabei sicher, dass xref:user_management_external#user_unification[zusammengeführte Benutzer] aus SAML- und LDAP-Verbindungen bei allen Authentifizierungsdiensten, deren Verbindungen ihnen die Anmeldung erlauben, gesperrt sind.
+
+[#lock_single_user]
+=== Einzelnen Benutzer sperren
+
+Deaktivieren oder löschen Sie den zu sperrenden Benutzer direkt bei dem Dienst, den Sie zur externen Benutzerverwaltung nutzen.
+
+[.tabs]
+====
+[#lock_single_saml]#SAML#::
++
+--
+Beim Identity Provider können Sie den betreffenden Benutzer deaktivieren, vollständig löschen oder seine Zuweisung zur Applikation, die mit der {CMK}-Instanz verbunden ist, entfernen.
+--
+[#lock_single_ldap]#LDAP#::
++
+--
+// ES-todo:konkretes xref zum (noch nicht geschriebenen) Abschnitt über Quarantäne in ldap
+Beim LDAP-Dienst können Sie den betreffenden Benutzer deaktivieren oder löschen.
+Details zum Löschen von LDAP-Benutzern finden Sie im Artikel über die xref:ldap#[Benutzerverwaltung mit LDAP/Active Directory].
+--
+====
+
+Der betreffende Benutzer kann sich in Zukunft nicht mehr über diese Authentifizierungsverbindung anmelden.
+
+
+[#remove_connection]
+=== Ganze Authentifizierungsverbindung deaktivieren
+
+Sie können neue Anmeldungen für alle Benutzer blockieren, die zu einer bestimmten Authentifizierungsverbindung gehören, und zwar entweder für alle Instanzen in Ihrer verteilten Umgebung oder auf der Ebene einzelner Instanzen.
+
+Für die instanzübergreifende Deaktivierung nutzen Sie in den Einstellungen der jeweiligen Verbindung die Einstellung [.guihint]#do not apply this rule#.
+
+Für eine einzelne Instanz öffnen Sie die Instanzeinstellungen unter [.guihint]#Setup > General > Distributed monitoring > [Instanz]#.
+Stellen Sie sicher, dass die zu entfernende Verbindung unter [.guihint]#Authentication connections# nicht ausgewählt ist.
+Nach dem Aktivieren der ausstehenden Änderungen werden sämtliche zu dieser Verbindung gehörenden Benutzer, die nur auf der jeweiligen Remote-Instanz bekannt waren, entfernt und ihre eventuell gerade laufenden Sitzungen bei der nächsten Aktion beendet.
+
+[TIP]
+====
+Bei LDAP-Verbindungen beeinflusst auch die Einstellung [.guihint]#Attribute sync connections#, ob Benutzer auf einer Remote-Instanz bestehen bleiben oder nicht.
+Prüfen Sie daher bei unerwarteten Ergebnissen, ob diese Einstellung passend gesetzt ist.
+====
+
 
 [#multitenancy]
 == Besonderheiten in {ME}
-// ES-todo: Differenzieren zwischen Multi-Tenancy und anderen verteilten Umgebungen
 
 ////
 customer scoping for SAML connectors (CMK-34387)
@@ -58,3 +249,10 @@ customer scoping for SAML connectors (CMK-34387)
 * "Use connection of central site" works correctly in managed context.
 * Existing connectors are migrated automatically.
 ////
+{cce-only}
+In {ME} können Sie SAML- und LDAP-Verbindungen zu einzelnen Kunden zuordnen.
+Diese Zuordnung nehmen Sie in den Einstellungen der einzelnen Authentifizierungsverbindung vor.
+So stellen Sie sicher, dass jede Instanz nur diejenigen Authentifizierungsverbindungen erhält, die für den dazugehörigen Kunden verfügbar sind.
+Benutzer können sich nur dann auf einer Instanz eines Kunden anmelden, wenn sie manuell angelegt und diesem Kunden zugeordnet wurden oder wenn sie bei den Authentifizierungsdiensten bekannt sind, die der Instanz und dem Kunden zugeordnet sind.
+
+Manuell angelegte Benutzer und LDAP-Benutzer können dennoch so konfiguriert werden, dass sie globale Zugangsrechte haben, sie sich also auf allen Instanzen in der verteilten Umgebung anmelden können.
