@@ -1,0 +1,252 @@
+// -*- coding: utf-8 -*-
+// IGNORE TNS TNSALIASes mk_oracle
+include::global_attr.adoc[]
+// SK: Der Titel gefällt mir noch nicht
+= Oracle-Regeln der Agentenbäckerei migrieren
+:title: Oracle-Regeln der Agentenbäckerei migrieren
+:description: Mit dem Befehl cmk-migrate-oracle-rulesets übertragen Sie Ihre Regeln für das alte Agentenplugin mk_oracle in Regeln für mk-oracle-v2. Wie das geht, erfahren Sie hier.
+:diataxis: howto
+
+{related-start}
+xref:monitoring_oracle#[Oracle-Datenbanken überwachen]
+xref:wato_monitoringagents#bakery[Agentenbäckerei]
+xref:wato_rules#[Regeln]
+{related-end}
+
+
+[#introduction]
+== Einleitung
+{cee-only}
+Wenn Sie Ihre Oracle-Datenbanken bisher mit dem Agentenplugin `mk_oracle` überwachen und es über die xref:wato_monitoringagents#bakery[Agentenbäckerei] konfigurieren, müssen Sie Ihre Regeln nicht von Hand neu anlegen, um auf `mk-oracle-v2` umzusteigen.
+Der Befehl `cmk-migrate-oracle-rulesets` überträgt alle Regeln des Regelsatzes [.guihint]#Oracle databases (Linux, Solaris, AIX, Windows)# in Regeln des Regelsatzes [.guihint]#Oracle databases (Experimental)#.
+
+Die alten Regeln bleiben dabei erhalten.
+Sie können also jederzeit zu `mk_oracle` zurückkehren, falls auf einem Host etwas nicht wie erwartet funktioniert.
+
+Allerdings hat nicht jede Einstellung der alten Regeln eine Entsprechung in der neuen.
+Was der Befehl nicht übernehmen kann, wird er Ihnen melden.
+Diese Stellen müssen Sie nach der Migration von Hand nacharbeiten.
+
+In diesem Artikel erfahren Sie, wie Sie die Migration zuerst testen, dann durchführen und dann das Ergebnis prüfen.
+
+Wenn Sie `mk_oracle` nicht über die Agentenbäckerei, sondern direkt auf dem Oracle-Host konfiguriert haben, lesen Sie stattdessen das Kapitel zur xref:monitoring_oracle#migrate_configuration[Migration der Konfiguration des Agentenplugins].
+
+
+[#prerequisites]
+== Voraussetzungen
+
+* Sie nutzen eine der kommerziellen Editionen von {CMK}, denn nur diese enthalten die Agentenbäckerei.
+
+* Im xref:distributed_monitoring#[verteilten Monitoring mit zentralem Setup] müssen Sie den Befehl auf der Zentralinstanz ausführen, denn diese verwaltet die Regeln aller Instanzen.
+Auf einer Remote-Instanz macht der Befehl nichts.
+
+* Sie müssen als Instanzbenutzer angemeldet sein.
+
+* Die Hosts, auf die Ihre Regeln zutreffen, erfüllen die Voraussetzungen für `mk-oracle-v2`.
+Insbesondere benötigt das Agentenplugin den Oracle Instant Client, und es überwacht nur Oracle-Datenbanken ab Version 12.1.0.2.
+Alle Voraussetzungen finden Sie im Artikel xref:monitoring_oracle#prerequisites_oracle_host[Oracle-Datenbanken überwachen].
+
+* Auf Hosts mit ARM-Architektur läuft `mk-oracle-v2` nicht.
+Wenn Ihre Regeln auch solche Hosts betreffen, migrieren Sie xref:migrate_step_by_step[Regel für Regel] und lassen Sie für diese Hosts die alte Regel aktiv.
+
+Ein Host kann immer nur eines der beiden Agentenplugins erhalten.
+Treffen auf einen Host aktive Regeln aus beiden Regelsätzen zu, verweigert die Agentenbäckerei das Backen seines Agenten.
+//SK: Verweigert ist hier ein Euphemismus. Tatsächlich wird eine Exception geworfen und ein Crash-Report erzeugt.
+Achten Sie daher bei jedem Schritt darauf, dass pro Host nur eine der beiden Regeln aktiv ist.
+
+
+[#dry_run]
+== Migration testen
+
+Lassen Sie den Befehl zuerst im Testmodus laufen.
+Er schreibt dabei keine Regeln, sondern zeigt nur, was bei der Migration passieren würde:
+
+[{shell}]
+----
+{c-omd} cmk-migrate-oracle-rulesets --dry-run
+----
+
+Für jede alte Regel gibt der Befehl deren Beschreibung (oder, falls sie keine hat, ihre ID) und den Ordner aus, in dem sie liegt.
+Darunter listet er alle Warnungen zu der jeweiligen Regel auf.
+Am Ende folgt eine Zusammenfassung im Stil `12 rule(s) processed, 7 total warning(s).`
+
+Lesen Sie die Warnungen sorgfältig.
+Sie zeigen Ihnen, welche Einstellungen Sie nach der Migration durch `cmk-migrate-oracle-rulesets` noch prüfen oder händisch ergänzen müssen.
+Eine Übersicht dieser Einstellungen finden Sie im Kapitel xref:manual_rework[Nacharbeiten].
+
+Anhand der Warnungen entscheiden Sie auch, wie Sie migrieren:
+
+* Gibt es viele Warnungen, betreffen Ihre Regeln auch ARM-Hosts oder xref:merge_rules[bauen Ihre Regeln aufeinander auf], migrieren Sie xref:migrate_step_by_step[Regel für Regel].
+* Gibt es keine oder nur wenige, für Sie unkritische Warnungen, können Sie xref:migrate_all_at_once[alle Regeln auf einmal] umstellen.
+
+Wenn Sie den Befehl ohne Option aufrufen, zeigt er nur seine Hilfe an.
+
+
+[#migrate_step_by_step]
+== Regel für Regel migrieren
+
+Bei diesem Vorgehen legt der Befehl `cmk-migrate-oracle-rulesets` die neuen Regeln immer in deaktiviertem Zustand an.
+In den [.guihint]#Rule properties# der jeweiligen Regel wird also die Option [.guihint]#Do not apply this rule# aktiviert.
+Prüfen Sie nun jede neue Regel und schalten dann für jede Regel einzeln vom alten auf das neue Agentenplugin um:
+
+. Legen Sie die neuen Regeln mit dem folgenden Befehl an:
++
+[{shell}]
+----
+{c-omd} cmk-migrate-oracle-rulesets --apply
+----
++
+Der Befehl gibt dieselben Warnungen aus wie im Testmodus.
+Die alten Regeln bleiben unverändert.
+
+. Öffnen Sie im [.guihint]#Setup#-Menü den Regelsatz [.guihint]#Oracle databases (Experimental)#.
++
+Jede neue Regel liegt im selben Ordner wie die alte Regel, aus der sie entstanden ist, und hat dieselben Bedingungen und denselben Kommentar.
+Ihre Beschreibung beginnt mit `(Migrated)`.
+
+. Öffnen Sie eine der neuen Regeln und prüfen Sie ihre Einstellungen.
+Ergänzen Sie, was die Migration laut ihren Warnungen nicht übernehmen konnte.
+Beachten Sie dazu das Kapitel xref:manual_rework[Nacharbeiten].
+
+. Aktivieren Sie die neue Regel, indem Sie unter [.guihint]#Rule properties# die Checkbox [.guihint]#Do not apply this rule# deaktivieren, und speichern Sie die Regel.
+
+. Öffnen Sie den Regelsatz [.guihint]#Oracle databases (Linux, Solaris, AIX, Windows)# und deaktivieren Sie die zugehörige alte Regel, indem Sie die Checkbox [.guihint]#Do not apply this rule# aktivieren.
+Die alte Regel erkennen Sie am selben Ordner, an denselben Bedingungen und an der Beschreibung ohne `(Migrated)`.
+
+. xref:wato_monitoringagents#bakery[Backen und verteilen] Sie die Agenten der betroffenen Hosts.
+// TODO SK: Prüfen, ob vor dem Backen Änderungen aktiviert werden müssen.
+
+. Prüfen Sie das Ergebnis, wie im Kapitel xref:verify[Ergebnis prüfen] beschrieben.
+
+Wiederholen Sie die Schritte 3 bis 7 für alle weiteren neuen Regeln.
+
+
+[#migrate_all_at_once]
+== Alle Regeln auf einmal migrieren
+
+Bei diesem Vorgehen schaltet der Befehl in einem Durchgang alle Regeln vom alten auf das neue Agentenplugin um:
+
+[{shell}]
+----
+{c-omd} cmk-migrate-oracle-rulesets --apply --enable-migrated-rules
+----
+
+Der Befehl legt die neuen Regeln direkt im aktivierten Zustand an und deaktiviert die zugehörigen alten Regeln.
+In der Zusammenfassung nennt er zusätzlich die Zahl der deaktivierten alten Regeln.
+
+Eine Ausnahme bilden alte Regeln, die bereits deaktiviert waren:
+Die neue Regel dazu ist ebenfalls deaktiviert.
+
+Gehen Sie anschließend wie folgt vor:
+
+. Öffnen Sie im [.guihint]#Setup#-Menü den Regelsatz [.guihint]#Oracle databases (Experimental)# und arbeiten Sie die neuen Regeln nach, wie im Kapitel xref:manual_rework[Nacharbeiten] beschrieben.
+Die neuen Regeln erkennen Sie an der Beschreibung, die mit `(Migrated)` beginnt.
+
+. xref:wato_monitoringagents#bakery[Backen und verteilen] Sie die Agenten.
+
+. Prüfen Sie das Ergebnis, wie im Kapitel xref:verify[Ergebnis prüfen] beschrieben.
+
+
+[#manual_rework]
+== Nacharbeiten
+
+// SK: Hier steckt der Teufel in einem unlösbaren Detail. Folgendes sollte so funktionieren, aber sobald der gezeigte Change in die 2.5.0 gepickt wurde, kann hier auch der Abschnitt aus dem Master drübergebügelt werden. Das Grundlegende Problem ist, dass in der 2.5.0 noch ein paar Felder der Regel Oracle databases (Experimental) als "required" markiert sind, die es eigentlich nicht sein dürften.
+[#merge_rules]
+=== Aufeinander aufbauende Regeln zusammenführen
+
+Im Regelsatz [.guihint]#Oracle databases (Linux, Solaris, AIX, Windows)# können sich mehrere Regeln für denselben Host ergänzen:
+Für jede einzelne Einstellung gilt die erste zutreffende Regel, die diese Einstellung enthält.
+So kann zum Beispiel eine Regel im Ordner [.guihint]#Main# die Zugangsdaten festlegen und eine spezifischere Regel für einige Hosts nur die abzufragenden Sektionen.
+
+Im Regelsatz [.guihint]#Oracle databases (Experimental)# geht das nur eingeschränkt.
+Jede Regel muss diese Einstellungen enthalten:
+
+* die Auswahl zwischen [.guihint]#Deploy Oracle plug-in# und [.guihint]#Do not deploy Oracle plug-in#
+* den kompletten Block [.guihint]#Default settings# mit [.guihint]#Authentication# und [.guihint]#Connection options#
+* die Liste [.guihint]#Databases to monitor#, die auch leer sein darf
+
+Für jeden dieser drei Teile gilt die erste zutreffende Regel vollständig.
+Aus einer weiteren Regel kann ein Host nur noch die [.guihint]#Additional options# erhalten.
+
+Die Migration überträgt jede alte Regel einzeln in eine neue Regel.
+Was in einer alten Regel fehlt, weil es aus einer anderen Regel kam, füllt die Migration daher mit einem Standardwert:
+
+* Ohne [.guihint]#Activation# steht die neue Regel auf [.guihint]#Do not deploy Oracle plug-in#.
+* Ohne [.guihint]#Login Defaults# verwendet die neue Regel Oracle Wallet zur Authentifizierung.
+* Ohne Auswahl unter [.guihint]#Sections - data to collect# enthält die neue Regel die Sektionen, die `mk_oracle` standardmäßig abgefragt hat.
+* Ohne eigene Datenbanken ist die Liste [.guihint]#Databases to monitor# leer.
+
+Zur fehlenden [.guihint]#Activation# und zur leeren Liste [.guihint]#Databases to monitor# gibt der Befehl keine Warnung aus.
+
+Weil die erste zutreffende Regel gilt, ersetzen diese Standardwerte die Einstellungen aus allgemeineren Regeln.
+Ein Host, dessen spezifischste alte Regel nur die Sektionen festlegt, erhält nach der Migration zum Beispiel kein Agentenplugin mehr, und seine Zugangsdaten aus der Regel im Ordner [.guihint]#Main# gehen verloren.
+
+Wenn Ihre alten Regeln aufeinander aufbauen, gehen Sie daher wie folgt vor:
+
+. Ermitteln Sie für jeden betroffenen Host, welche alten Regeln auf ihn zutreffen und welche Einstellung er aus welcher Regel erhält.
+Dabei hilft Ihnen die xref:wato_rules#analyse_traffic_light[Analyse mit der Ampel] im Regelsatz [.guihint]#Oracle databases (Linux, Solaris, AIX, Windows)#:
+Regeln, die für diesen Host nur einen Teil der Einstellungen beisteuern, sind dort mit dem Symbol icon:icon_checkmark_plus[] markiert.
+
+. Ergänzen Sie in jeder neuen Regel alle Einstellungen, die der Host bisher aus anderen Regeln erhalten hat, sodass jede neue Regel für sich vollständig ist.
+
+. Neue Regeln, die danach keine eigenen Einstellungen mehr enthalten, sondern nur eine allgemeinere Regel wiederholen, können Sie löschen.
+
+Migrieren Sie in diesem Fall xref:migrate_step_by_step[Regel für Regel], damit Sie jede neue Regel prüfen können, bevor sie aktiv wird.
+
+[#settings_not_migrated]
+=== Nicht übernommene Einstellungen
+
+Die folgende Tabelle zeigt, welche Einstellungen der alten Regel die Migration nicht oder nur teilweise übernimmt und was Sie in der neuen Regel tun müssen.
+Zu jeder dieser Einstellungen gibt der Befehl eine Warnung aus -- mit einer Ausnahme, die in der Tabelle vermerkt ist.
+
+[cols="30,~",options="header"]
+|===
+|Einstellung in der alten Regel |Was Sie tun müssen
+|[.guihint]#Login Defaults# mit einem TNS-Alias |Der TNS-Alias wird nicht übernommen, da `mk-oracle-v2` einen TNS-Alias nur für eine einzelne Datenbank akzeptiert. Die Datenbanken werden über Host-Name und Port erreicht. Wenn der Alias auf eine andere Datenbank zeigt, legen Sie für diese Datenbank einen Eintrag unter [.guihint]#Databases to monitor# an.
+|[.guihint]#Login for ASM# mit eigenem Host, eigenem Port oder Oracle Wallet |Die Migration legt dafür unter [.guihint]#Databases to monitor# einen Eintrag mit der SID `+ASM` an. Ersetzen Sie diese SID durch die SID Ihrer ASM-Instanz.
+|Keine oder eine unbekannte Authentifizierungsmethode |Die neue Regel verwendet Oracle Wallet. Wählen Sie unter [.guihint]#Authentication# die Methode, die Sie tatsächlich nutzen. Kam die Authentifizierung bisher aus einer anderen Regel, lesen Sie xref:merge_rules[Aufeinander aufbauende Regeln zusammenführen].
+|[.guihint]#Remote sites# ohne passenden Eintrag unter [.guihint]#Login for selected databases# |Die Datenbank wird ohne eigene Zugangsdaten übernommen. Tragen Sie bei Bedarf Benutzername und Passwort für diese Datenbank ein.
+|[.guihint]#Sections - data to collect# ohne Auswahl |Die neue Regel enthält die Sektionen, die `mk_oracle` standardmäßig abgefragt hat, als feste Auswahl. Passen Sie die Auswahl bei Bedarf an. Kam die Auswahl bisher aus einer anderen Regel, lesen Sie xref:merge_rules[Aufeinander aufbauende Regeln zusammenführen].
+|[.guihint]#Sections - data to collect# mit der Sektion [.guihint]#TS quotas (not used)# |Die Sektion entfällt, da kein Check-Plugin sie auswertet. Sie müssen nichts tun.
+|[.guihint]#Oracle binaries permissions check# |Die alte Regel hat die Berechtigungen nur unter Windows geprüft, die neue prüft sie auf allen Betriebssystemen. Prüfen Sie, ob die Einstellung für Ihre Linux-, AIX- und Solaris-Hosts passt. *Zu dieser Einstellung gibt der Befehl keine Warnung aus.*
+|[.guihint]#Sqlnet Send timeout# |Wird nicht übernommen. Setzen Sie stattdessen bei Bedarf unter [.guihint]#Connection options# einen [.guihint]#Connection timeout#.
+|[.guihint]#Add pre or postfix to TNSALIASes# |Wird nicht übernommen, da `mk-oracle-v2` diese Funktion nicht kennt. Tragen Sie die betroffenen Datenbanken bei Bedarf mit ihrem vollständigen TNS-Alias unter [.guihint]#Databases to monitor# ein.
+|[.guihint]#sqlnet.ora permission group#, [.guihint]#Host uses xinetd or systemd#, [.guihint]#ORACLE_HOME to use for remote access# |Werden nicht übernommen, da `mk-oracle-v2` sie nicht benötigt. Sie müssen nichts tun.
+|===
+
+// TODO SK: Zeile "Add pre or postfix": Empfehlung mit Entwicklung abstimmen.
+
+Eigene SQL-Abfragen waren nie Teil der Regel [.guihint]#Oracle databases (Linux, Solaris, AIX, Windows)#.
+Wie Sie diese auf `mk-oracle-v2` umstellen, erfahren Sie im Kapitel zur xref:monitoring_oracle#migrate_sql_queries[Migration von benutzerdefinierten SQL-Abfragen].
+
+
+[#verify]
+== Ergebnis prüfen
+
+Wenn Sie die neuen Agenten auf den Hosts installiert haben, prüfen Sie, ob die Oracle-Services weiterhin Daten liefern:
+
+. Öffnen Sie einen der betroffenen Hosts in der Statusoberfläche.
+
+. Prüfen Sie, ob alle Services, deren Name mit `ORA` beginnt, weiterhin aktuelle Daten zeigen.
+Da `mk-oracle-v2` dieselben Sektionen liefert wie `mk_oracle`, bleiben die Services dieselben.
+
+. Wenn Services fehlen oder in den Zustand {UNKNOWN} wechseln, vergleichen Sie die neue Regel mit der alten und prüfen Sie die Warnungen des Befehls zu dieser Regel.
+
+Funktioniert die Überwachung auf einem Host nicht, können Sie für diesen Host zum alten Agentenplugin zurückkehren:
+Deaktivieren Sie die neue Regel, aktivieren Sie die alte und backen Sie den Agenten neu.
+// TODO SK: Auf das Kapitel zur Fehlerdiagnose im Oracle-Artikel bzw. auf der Landing Page verlinken.
+
+
+[#run_again]
+== Befehl erneut ausführen
+
+Sie können `cmk-migrate-oracle-rulesets` beliebig oft ausführen.
+Regeln, die bereits migriert wurden, überspringt der Befehl und nennt deren Zahl in der Zusammenfassung.
+Es werden nur alte Regeln migriert, die seit dem letzten Aufruf hinzugekommen sind.
+
+Daraus folgt zweierlei:
+
+* Wenn Sie eine alte Regel nach der Migration ändern, überträgt ein erneuter Aufruf diese Änderung nicht.
+Ändern Sie in diesem Fall die neue Regel von Hand.
+
+* Wenn Sie eine neue Regel löschen, legt ein erneuter Aufruf sie wieder an.
